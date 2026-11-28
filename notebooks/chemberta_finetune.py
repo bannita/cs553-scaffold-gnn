@@ -19,6 +19,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 import urllib.request
 from collections import defaultdict
@@ -72,6 +73,34 @@ def load_data(dataset, csv_path, data_dir):
     print(f"{dataset}: {len(smiles)} valid molecules of {len(df)} rows, "
           f"{np.mean(labels) * 100:.1f}% positive")
     return smiles, np.array(labels, dtype=np.float32), np.array(orig_idx)
+
+
+SG_NAME = {"bace": "bace", "bbbp": "bbbp", "hiv": "molhiv"}  # my dataset names -> scaffoldgen names
+
+
+def load_scaffoldgen(args):
+    """Use the team's data pipeline (Ana B.'s `scaffoldgen` package) instead of my own:
+    OGB molecule order and the shared per-seed split files, so every index lines up with
+    every other model and with the familiarity analysis. Returns
+    (smiles, labels, row_index, (train, valid, test)); the test array is sorted exactly
+    like the split file, because the familiarity analysis compares them element by element."""
+    os.environ["SCAFFOLDGEN_DATA"] = args.sg_data_dir      # read when the package is imported
+    os.environ["SCAFFOLDGEN_SPLITS"] = args.sg_splits_dir
+    sys.path.insert(0, args.scaffoldgen_dir)
+    from scaffoldgen import data as D
+
+    name = SG_NAME[args.dataset]
+    # never fall back to the MoleculeNet csv: its row order would not match the split files
+    df = D.load_dataset(name, allow_csv_fallback=False)
+    sp = D.load_split(name, args.split, args.seed)
+    tr, va, te = (np.array(sorted(int(i) for i in x), dtype=np.int64) for x in (sp.train, sp.valid, sp.test))
+    n = len(df)
+    if len(tr) + len(va) + len(te) != n or max(tr.max(), va.max(), te.max()) >= n:
+        raise SystemExit(f"Split file does not match the dataset: {len(tr)}+{len(va)}+{len(te)} indices "
+                         f"for {n} molecules. Are the data and split files from the same build?")
+    labels = df["y"].to_numpy(dtype=np.float32)
+    print(f"{name} (scaffoldgen/OGB order): {n} molecules, {labels.mean() * 100:.1f}% positive")
+    return df["smiles"].tolist(), labels, np.arange(n), (tr, va, te)
 
 
 def scaffold_split(smiles, frac_train=0.8, frac_valid=0.1):
@@ -312,6 +341,15 @@ def main():
     ap.add_argument("--split_file", default=None,
                     help="shared split (.npz/.json with train/valid/test row indices). "
                          "If omitted, a split is built here (scaffold = deterministic).")
+    ap.add_argument("--scaffoldgen_dir", default=None,
+                    help="folder that contains the team's `scaffoldgen` package (the cloned repo). "
+                         "Turns on the TEAM pipeline: OGB data order + shared per-seed split files.")
+    ap.add_argument("--member", type=int, default=0,
+                    help="team pipeline only: ensemble member number (0,1,2...). Each member is a separate "
+                         "run on the SAME split with a different initialisation.")
+    ap.add_argument("--sg_data_dir", default="/home/jovyan/data", help="folder with the OGB data (ogbg_molhiv/...)")
+    ap.add_argument("--sg_splits_dir", default="/home/jovyan/scaffoldgen/splits",
+                    help="folder with Ana B.'s split files (<dataset>_<split>_seed<k>.json)")
     ap.add_argument("--epochs", type=int, default=None)
     ap.add_argument("--patience", type=int, default=None)
     ap.add_argument("--batch_size", type=int, default=32)
@@ -338,18 +376,27 @@ def main():
         ss = f"_ss{args.split_seed}"
     else:
         ss = ""
+    if args.scaffoldgen_dir:
+        tag += "_sg"                 # team-pipeline runs live apart from my earlier own-split runs
+        ss = f"_m{args.member}"
     out_dir = Path(args.runs_dir) / tag / f"{args.dataset}_{args.split}_seed{args.seed}{ss}"
     out_dir.mkdir(parents=True, exist_ok=True)
     if (out_dir / "done.json").exists():
         print(f"Already finished: {out_dir}. Skipping.")
         return
 
-    set_seed(args.seed)
+    set_seed(args.seed * 100 + args.member if args.scaffoldgen_dir else args.seed)
     device = torch.device("cuda")
 
     # ---- data and split
-    smiles, labels, orig_idx = load_data(args.dataset, args.csv, args.data_dir)
-    if args.split_file:
+    sg_split = None
+    if args.scaffoldgen_dir:
+        smiles, labels, orig_idx, sg_split = load_scaffoldgen(args)
+    else:
+        smiles, labels, orig_idx = load_data(args.dataset, args.csv, args.data_dir)
+    if sg_split is not None:
+        tr, va, te = sg_split
+    elif args.split_file:
         tr, va, te = load_split_file(args.split_file, orig_idx, smiles)
     elif args.split == "scaffold":
         tr, va, te = scaffold_split(smiles)
