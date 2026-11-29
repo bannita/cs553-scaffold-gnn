@@ -660,6 +660,22 @@ def load_split(dataset: str, split: str, seed: int, n: int | None = None) -> Spl
     parts = sp.as_dict()
     seen = sum(len(v) for v in parts.values())
     n_total = rec.get("meta", {}).get("n_total")
+
+    # A repeated index is worth its own check, because counting cannot find it.
+    # train=[0,1,1,2] inflates the total and gets caught below, but
+    # train=[0,1,1] with test=[3] on a 4-molecule dataset adds up correctly:
+    # molecule 1 is evaluated twice and molecule 2 never. No count, and no
+    # pairwise overlap test, notices that.
+    everything = parts["train"] + parts["valid"] + parts["test"]
+    if len(set(everything)) != len(everything):
+        from collections import Counter
+
+        repeats = [i for i, c in Counter(everything).items() if c > 1]
+        raise ValueError(
+            f"{os.path.basename(p)}: {len(repeats)} index/indices appear more "
+            f"than once across train/valid/test (e.g. {sorted(repeats)[:5]}). "
+            f"Those molecules would be evaluated twice and others not at all.")
+
     if n_total is not None and seen != int(n_total):
         raise ValueError(
             f"{os.path.basename(p)}: the three sets hold {seen} molecules but "
@@ -682,6 +698,14 @@ def load_split(dataset: str, split: str, seed: int, n: int | None = None) -> Spl
         if min(idx) < 0 or max(idx) >= n:
             raise ValueError(
                 f"{os.path.basename(p)}: {name} has indices outside 0..{n - 1}.")
+    # Every molecule exactly once: the counts can match while the membership
+    # does not, so check the set itself rather than its size.
+    missing = set(range(int(n))) - set(everything)
+    if missing:
+        raise ValueError(
+            f"{os.path.basename(p)}: {len(missing)} molecule(s) appear in no "
+            f"set (e.g. {sorted(missing)[:5]}), so they would never be "
+            f"trained on or evaluated.")
     for a, b in (("train", "valid"), ("train", "test"), ("valid", "test")):
         shared = set(parts[a]) & set(parts[b])
         if shared:
@@ -725,6 +749,16 @@ def fingerprint_cache(dataset: str, radius: int = 2, n_bits: int = 2048) -> np.n
             raise ValueError(
                 f"{path}: cached fingerprints have shape {fp.shape}, expected "
                 f"(n_molecules, {n_bits}). Delete the file and rebuild it.")
+        # Width alone is not enough: a cache built from an older copy of the
+        # dataset has the right shape and the wrong length, and then every
+        # index in a split file points at a different molecule. Nothing else
+        # would notice unless a split file happened to be loaded too.
+        n_rows = len(load_dataset(dataset))
+        if fp.shape[0] != n_rows:
+            raise ValueError(
+                f"{path}: cache has {fp.shape[0]} rows but {dataset} has "
+                f"{n_rows} molecules. The cache is stale -- delete it and let "
+                f"it rebuild, or you will score the wrong molecules.")
         return fp
     fp = morgan_fingerprints(load_dataset(dataset)["smiles"].tolist(), radius, n_bits)
     os.makedirs(os.path.dirname(path), exist_ok=True)
