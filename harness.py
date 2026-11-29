@@ -31,6 +31,8 @@ import os
 import random
 import re
 import tempfile
+from contextlib import contextmanager
+import fcntl
 from pathlib import Path
 
 import numpy as np
@@ -178,6 +180,18 @@ def _atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
             os.remove(tmp)
 
 
+@contextmanager
+def _exclusive_file_lock(path: Path):
+    """Hold an inter-process lock for the duration of a read/modify/write."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def log_results(model, dataset, split, seed, metrics: dict, results_dir=None) -> Path:
     """
     Write one row per metric to results/<model>.csv.
@@ -194,12 +208,17 @@ def log_results(model, dataset, split, seed, metrics: dict, results_dir=None) ->
         ],
         columns=COLUMNS,
     )
-    if path.exists():
-        old = pd.read_csv(path)
-        same = (old["dataset"] == dataset) & (old["split"] == split) & (old["seed"] == int(seed))
-        old = old[~same]
-        new = pd.concat([old, new], ignore_index=True)
-    _atomic_write_csv(new, path)
+    # The lock must cover both reading the existing file and replacing it.
+    # Atomic replacement alone prevents corruption, but without this lock two
+    # workers can both read the same old file and one worker can lose the
+    # other's newly appended rows.
+    with _exclusive_file_lock(path.with_suffix(path.suffix + ".lock")):
+        if path.exists():
+            old = pd.read_csv(path)
+            same = (old["dataset"] == dataset) & (old["split"] == split) & (old["seed"] == int(seed))
+            old = old[~same]
+            new = pd.concat([old, new], ignore_index=True)
+        _atomic_write_csv(new, path)
     return path
 
 
@@ -230,7 +249,18 @@ def save_predictions(model, dataset, split, seed, y_true, y_prob, test_idx=None,
             )
         arrays[k] = value
     path = pred_dir / f"{model}__{dataset}__{split}__seed{int(seed)}.npz"
-    np.savez_compressed(path, **arrays)
+    # Write through an open handle so the file is closed before it becomes
+    # visible at its final path. os.replace also prevents readers from seeing
+    # a partially written .npz after an interrupted run.
+    fd, tmp = tempfile.mkstemp(dir=pred_dir, suffix=".npz.tmp")
+    os.close(fd)
+    try:
+        with open(tmp, "wb") as handle:
+            np.savez_compressed(handle, **arrays)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return path
 
 
@@ -241,7 +271,11 @@ def load_predictions(model, dataset, split, seed, pred_dir=None):
     path = pred_dir / f"{model}__{dataset}__{split}__seed{int(seed)}.npz"
     if not path.exists():
         raise FileNotFoundError(f"No prediction file for {model}/{dataset}/{split}/seed{seed}: {path}")
-    return np.load(path, allow_pickle=False)
+    # np.load(path) returns an NpzFile backed by an open file handle. Copy the
+    # arrays inside the context, then return ordinary arrays so callers cannot
+    # accidentally keep the prediction file open.
+    with np.load(path, allow_pickle=False) as loaded:
+        return {name: loaded[name].copy() for name in loaded.files}
 
 
 def evaluate_and_log(
