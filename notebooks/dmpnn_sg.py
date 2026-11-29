@@ -69,21 +69,48 @@ def _sg():
 
 # ---------------------------------------------------------------- chemprop
 
+def _parseable(smiles_list):
+    """Boolean mask of molecules RDKit can build.
+
+    HIV contains a few SMILES RDKit rejects (unusual metal complexes). Chemprop
+    refuses the whole file if any one of them is present, so they have to be
+    held out of what chemprop sees. They are NOT dropped from the dataset --
+    that would shift every row index and break the shared split files.
+    """
+    from rdkit import Chem, RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    return np.array([Chem.MolFromSmiles(str(s)) is not None for s in smiles_list])
+
+
 def _write_inputs(df, sp, work_dir):
     """One CSV carrying the shared split in a `split` column, so the exact
-    assignment is baked into the file chemprop reads."""
+    assignment is baked into the file chemprop reads.
+
+    Returns (all_path, test_path, test_ok) where test_ok is a boolean mask
+    over sp.test saying which test molecules chemprop was given.
+    """
+    ok = _parseable(df["smiles"])
+
     frame = df[["smiles", "y"]].copy()
     frame["split"] = None
-    frame.loc[sp.train, "split"] = "train"
-    frame.loc[sp.valid, "split"] = "val"
-    frame.loc[sp.test, "split"] = "test"
+    frame.loc[[i for i in sp.train if ok[i]], "split"] = "train"
+    frame.loc[[i for i in sp.valid if ok[i]], "split"] = "val"
+    frame.loc[[i for i in sp.test if ok[i]], "split"] = "test"
     frame = frame.dropna(subset=["split"])
+
+    test_ok = ok[np.asarray(sp.test, dtype=int)]
+    n_bad = int((~ok).sum())
+    if n_bad:
+        print(f"  {n_bad} molecule(s) in this dataset cannot be parsed by RDKit; "
+              f"{int((~test_ok).sum())} of them are in this test set")
 
     all_path = os.path.join(work_dir, "all.csv")
     test_path = os.path.join(work_dir, "test.csv")
     frame.to_csv(all_path, index=False)
-    df.loc[sp.test, ["smiles", "y"]].to_csv(test_path, index=False)
-    return all_path, test_path
+    kept_test = [i for i in sp.test if ok[i]]
+    df.loc[kept_test, ["smiles", "y"]].to_csv(test_path, index=False)
+    return all_path, test_path, test_ok
 
 
 def _train(all_path, out_dir, seed, epochs, dropout, ensemble_size):
@@ -166,7 +193,7 @@ def run_one(dataset, split, seed, variant="none", epochs=50, members=3,
     os.makedirs(out_dir, exist_ok=True)
 
     try:
-        all_path, test_path = _write_inputs(df, sp, work_dir)
+        all_path, test_path, test_ok = _write_inputs(df, sp, work_dir)
 
         dropout = dropout_p if variant == "mcdropout" else 0.0
         n_models = members if variant == "ensemble" else 1
@@ -191,19 +218,39 @@ def run_one(dataset, split, seed, variant="none", epochs=50, members=3,
 
         y_true = df.loc[test_idx, "y"].to_numpy(dtype=np.int8)
 
-        # The check that matters: did we score exactly the shared test set?
-        if len(y_prob) != len(test_idx):
+        # chemprop only saw the parseable test molecules. Expand the
+        # predictions back to the full shared test set so test_idx still
+        # matches load_split().test exactly -- the familiarity analysis and
+        # Ana M.'s alignment check both depend on that.
+        if len(y_prob) != int(test_ok.sum()):
             raise RuntimeError(
-                f"scored {len(y_prob)} molecules but the shared split has "
-                f"{len(test_idx)} -- refusing to log")
+                f"scored {len(y_prob)} molecules but gave chemprop "
+                f"{int(test_ok.sum())} -- refusing to log")
+
+        if not test_ok.all():
+            # An unparseable molecule gets the training base rate: the model
+            # genuinely has no information about it, and guessing the prior
+            # is the honest stand-in. Say so in the write-up.
+            prior = float(df.loc[list(sp.train), "y"].mean())
+            full = np.full(len(test_idx), prior, dtype=float)
+            full[test_ok] = y_prob
+            y_prob = full
+            if y_unc is not None:
+                full_u = np.full(len(test_idx), np.nan, dtype=float)
+                full_u[test_ok] = y_unc
+                y_unc = full_u
+            print(f"  {int((~test_ok).sum())} unscoreable test molecule(s) "
+                  f"filled with the training base rate {prior:.4f}")
 
         metrics = M.summarize(y_true, y_prob, uncertainty=y_unc)
         if log:
             notes = ""
+            if not test_ok.all():
+                notes = f"unparseable_test={int((~test_ok).sum())};"
             if variant == "ensemble":
-                notes = f"members={len(ckpts)}"
+                notes += f"members={len(ckpts)}"
             elif variant == "mcdropout":
-                notes = f"mc_samples={mc_samples},p={dropout_p}"
+                notes += f"mc_samples={mc_samples},p={dropout_p}"
             R.log_metrics(MODEL, dataset, split, seed, metrics,
                           uncertainty=variant, notes=notes)
             R.save_predictions(MODEL, dataset, split, seed, test_idx,
