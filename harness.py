@@ -228,6 +228,16 @@ def save_predictions(model, dataset, split, seed, y_true, y_prob, test_idx=None,
     return path
 
 
+def load_predictions(model, dataset, split, seed, pred_dir=None):
+    """Load one canonical prediction file written by :func:`save_predictions`."""
+    _check_names(model, dataset, split, seed)
+    pred_dir = Path(pred_dir) if pred_dir else PRED_DIR
+    path = pred_dir / f"{model}__{dataset}__{split}__seed{int(seed)}.npz"
+    if not path.exists():
+        raise FileNotFoundError(f"No prediction file for {model}/{dataset}/{split}/seed{seed}: {path}")
+    return np.load(path, allow_pickle=False)
+
+
 def evaluate_and_log(
     model, dataset, split, seed, y_true, y_prob, test_idx=None, results_dir=None, pred_dir=None, **extra
 ) -> dict:
