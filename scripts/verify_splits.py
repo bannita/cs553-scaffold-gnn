@@ -63,6 +63,15 @@ def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
     sim_by_split: dict[str, list[float]] = {}
     splits = ["random", "scaffold", "scaffold_official"]
 
+    # Molecules with an all-zero fingerprint score similarity 0.0 for lack of
+    # anything to compare, so they drag the mean down without carrying
+    # information. familiarity.py drops them before scoring; the similarity
+    # numbers here are quoted alongside those, so they are dropped here too.
+    # Measured effect: 0.000034 on MolHIV's drop, 0 on BACE and BBBP (which
+    # have none) -- below the precision printed, but the two files should not
+    # answer the same question two different ways.
+    usable_fp = D.usable_fingerprints(D.fingerprint_cache(dataset))
+
     for split in splits:
         for seed in seeds:
             if split == "scaffold_official" and seed != 0:
@@ -112,7 +121,8 @@ def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
                 leak = "n/a"
 
             sim, _ = D.test_familiarity(dataset, split, seed)
-            sim_by_split.setdefault(split, []).append(float(sim.mean()))
+            sim_scored = sim[usable_fp[np.asarray(sp.test)]]
+            sim_by_split.setdefault(split, []).append(float(sim_scored.mean()))
 
             pos_tr = y[sp.train].mean()
             pos_va = y[sp.valid].mean() if sp.valid else float("nan")
@@ -123,7 +133,7 @@ def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
                     f"actives, so early stopping on PR-AUC will not work")
 
             print(f"{split:<18}{seed:>5}{len(sp.train):>8}{len(sp.valid):>7}"
-                  f"{len(sp.test):>7}{leak:>6}{sim.mean():>8.3f}"
+                  f"{len(sp.test):>7}{leak:>6}{sim_scored.mean():>8.3f}"
                   f"{pos_tr:>8.4f}{pos_te:>8.4f}")
 
     if "random" in sim_by_split and "scaffold" in sim_by_split:
@@ -153,9 +163,8 @@ def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
     # really there is nothing to compare. These bins are descriptive, so they
     # are shown including those molecules; familiarity.py drops them before
     # scoring. Report the count either way, because the low bin is small.
-    usable = D.usable_fingerprints(D.fingerprint_cache(dataset))
-    n_bad_test = int((~usable[np.asarray(sp.test)]).sum())
-    n_bad_all = int((~usable).sum())
+    n_bad_test = int((~usable_fp[np.asarray(sp.test)]).sum())
+    n_bad_all = int((~usable_fp).sum())
     if n_bad_all:
         print(f"\n  note: {n_bad_all} molecule(s) in this dataset have "
               f"unparseable SMILES and therefore an all-zero fingerprint; "
