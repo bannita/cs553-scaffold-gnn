@@ -12,8 +12,22 @@ from rdkit import Chem, RDLogger
 RDLogger.DisableLog("rdApp.*")
 from scaffoldgen import data as D
 
-SMI = "/usr/local/lib/python3.13/site-packages/rdkit/Data/NCI/first_5K.smi"
-smis = [l.split("\t")[0].strip() for l in open(SMI) if l.strip()]
+# Ask RDKit where its own data lives. This used to be the absolute path from
+# whatever machine the test was written on, Python version and all
+# ("/usr/local/lib/python3.13/site-packages/..."), so it failed everywhere else.
+try:
+    from rdkit import RDPaths
+
+    SMI = os.path.join(RDPaths.RDDataDir, "NCI", "first_5K.smi")
+except Exception:
+    import rdkit
+
+    SMI = os.path.join(os.path.dirname(rdkit.__file__), "Data", "NCI", "first_5K.smi")
+if not os.path.exists(SMI):
+    print(f"SKIP: RDKit's NCI sample is not installed at {SMI}")
+    raise SystemExit(0)
+with open(SMI) as fh:
+    smis = [l.split("\t")[0].strip() for l in fh if l.strip()]
 smis = [s for s in smis if Chem.MolFromSmiles(s) is not None]
 
 # Fake labels correlated with scaffold, at MolHIV's 3.5% positive rate, so the
@@ -24,7 +38,18 @@ uniq = sorted(set(scaf))
 hot = set(rng.choice(uniq, size=max(1, len(uniq)//12), replace=False))
 y = [1 if (sc in hot and rng.random() < 0.42) else 0 for sc in scaf]
 df_real = pd.DataFrame({"smiles": smis, "y": y})
-D.load_dataset = lambda name: df_real.copy()
+# **kwargs because build_splits() and fingerprint_cache() pass allow_download
+# / allow_csv_fallback through.
+D.load_dataset = lambda name, **kwargs: df_real.copy()
+
+
+def _no_official(name, **kwargs):
+    """Keep the test offline: these are NCI molecules, so OGB has no official
+    split for them. build_splits() catches this and prints 'skipped'."""
+    raise RuntimeError("offline test: no OGB official split for NCI molecules")
+
+
+D.official_split = _no_official
 
 print(f"{len(df_real)} real molecules | pos_rate={df_real.y.mean():.4f} "
       f"| {len(uniq)} distinct scaffolds")

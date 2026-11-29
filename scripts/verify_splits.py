@@ -24,7 +24,16 @@ import sys
 
 import numpy as np
 
-from scaffoldgen import data as D
+try:
+    from scaffoldgen import data as D
+except ModuleNotFoundError:  # run as `python scripts/verify_splits.py`
+    # Python puts the SCRIPT's directory on sys.path, not the directory you
+    # ran it from, so scaffoldgen/ (one level up) is not importable and the
+    # invocation in the docstring above failed with ModuleNotFoundError.
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from scaffoldgen import data as D
 
 
 def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
@@ -138,6 +147,21 @@ def check(dataset: str, seeds=(0, 1, 2)) -> list[str]:
     sim, bins = D.test_familiarity(dataset, "scaffold", seeds[0])
     sp = D.load_split(dataset, "scaffold", seeds[0])
     yt = y[sp.test]
+
+    # An unparseable SMILES gets an all-zero fingerprint, so its similarity is
+    # exactly 0.0 -- it reads as the least familiar molecule in the set when
+    # really there is nothing to compare. These bins are descriptive, so they
+    # are shown including those molecules; familiarity.py drops them before
+    # scoring. Report the count either way, because the low bin is small.
+    usable = D.usable_fingerprints(D.fingerprint_cache(dataset))
+    n_bad_test = int((~usable[np.asarray(sp.test)]).sum())
+    n_bad_all = int((~usable).sum())
+    if n_bad_all:
+        print(f"\n  note: {n_bad_all} molecule(s) in this dataset have "
+              f"unparseable SMILES and therefore an all-zero fingerprint; "
+              f"{n_bad_test} of them are in this test set, where they score "
+              f"similarity 0.0. familiarity.py excludes them from the binned "
+              f"metrics and logs the count as 'n_excluded'.")
     print(f"\nfamiliarity bins, scaffold split seed {seeds[0]} "
           f"(cutoffs {D.FAMILIARITY_EDGES[1]}/{D.FAMILIARITY_EDGES[2]}):")
     thin = []

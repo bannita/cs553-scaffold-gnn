@@ -67,8 +67,16 @@ def setup(scaffoldgen_dir, project_dir=None, data_dir=None, splits_dir=None,
         project_dir = os.path.dirname(os.path.abspath(results_dir))
 
     os.environ["CS553_PROJECT"] = project_dir
-    os.environ["SCAFFOLDGEN_DATA"] = data_dir or os.path.join(project_dir, "data")
-    os.environ["SCAFFOLDGEN_SPLITS"] = splits_dir or os.path.join(project_dir, "splits")
+    # Only override what was asked for. scaffoldgen.data derives its own
+    # defaults from CS553_PROJECT (<project>/data and <project>/data/splits),
+    # which is where the shared Drive folder actually keeps them -- this used
+    # to default SCAFFOLDGEN_SPLITS to <project>/splits, a directory that does
+    # not exist, so load_split() raised FileNotFoundError unless the caller
+    # passed splits_dir by hand.
+    if data_dir:
+        os.environ["SCAFFOLDGEN_DATA"] = data_dir
+    if splits_dir:
+        os.environ["SCAFFOLDGEN_SPLITS"] = splits_dir
 
     for path in (scaffoldgen_dir, project_dir):
         if path and path not in sys.path:
@@ -76,6 +84,10 @@ def setup(scaffoldgen_dir, project_dir=None, data_dir=None, splits_dir=None,
 
     from scaffoldgen import data as D
     import harness
+
+    # scaffoldgen.data caches these at import time, so if it was already
+    # imported in this session the environment set above would be ignored.
+    D.configure(verbose=True)
 
     _ENV.update(D=D, H=harness, project=project_dir)
     return _ENV
@@ -208,8 +220,11 @@ def run_one(dataset, split, seed=0, variant="none", epochs=50, members=3,
                   f"(asked for {seed}); members differ by model seed only")
         seed = ENSEMBLE_SPLIT_SEED
 
-    df = D.load_dataset(sg_dataset)
-    sp = D.load_split(sg_dataset, split, seed)
+    # never fall back to the MoleculeNet csv: it drops unparseable SMILES, so
+    # its row order would not match the shared split files and every index
+    # below would select the wrong molecule.
+    df = D.load_dataset(sg_dataset, allow_csv_fallback=False)
+    sp = D.load_split(sg_dataset, split, seed, n=len(df))
     test_idx = np.asarray(sp.test, dtype=np.int64)
 
     tag = f"{model_name}_{h_dataset}_{split}_seed{seed}"
