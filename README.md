@@ -10,6 +10,7 @@ Do not create or use another `results.csv`, `results/preds/`, or model-specific 
 CS553_Project/
   results/            one CSV per model: rf.csv, ffn.csv, dmpnn.csv, ...
   predictions/        per-molecule .npz files written by the harness
+  analysis/           familiarity tables and other report-only outputs
   data/               datasets, split files, fingerprints (Ana B.)
   checkpoints/        optional model checkpoints
 ```
@@ -71,6 +72,8 @@ After model runs finish, use `calibration.py` for reliability plots and the ECE 
 import calibration
 calibration.plot_reliability("ffn_mcd", "ogbg-molhiv", "scaffold", 0)
 calibration.ece_table()
+calibration.coverage_report(["rf", "ffn", "ffn_mcd", "ffn_ens"])
+calibration.plot_all_reliability()
 ```
 
 ## How every model must use the harness
