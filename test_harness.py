@@ -116,6 +116,28 @@ def test_summary_and_gap():
         assert rf_gap > 0  # random split is easier than scaffold in this fake setup
 
 
+def test_prediction_integrity_and_analysis_csv_filtering():
+    with tempfile.TemporaryDirectory() as d:
+        res, pred = Path(d) / "results", Path(d) / "predictions"
+        res.mkdir()
+        y = np.array([0, 1, 0, 1])
+        p = np.array([0.1, 0.9, 0.2, 0.8])
+        harness.save_predictions("rf", "bace", "random", 0, y, p,
+                                 test_idx=np.arange(4), pred_dir=pred,
+                                 y_std=np.full(4, 0.1))
+        try:
+            harness.save_predictions("rf", "bace", "random", 0, y, p,
+                                     pred_dir=pred, y_std=np.zeros(3))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("wrong-length extra prediction should fail")
+        pd.DataFrame([{"model": "rf", "bin": "low", "value": 0.1}]).to_csv(
+            res / "familiarity.csv", index=False
+        )
+        assert harness.load_results(res).empty
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
