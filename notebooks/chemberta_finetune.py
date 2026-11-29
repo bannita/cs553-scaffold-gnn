@@ -12,7 +12,7 @@ Example:
 
 Outputs (all under /home/jovyan so they survive restarts):
     runs/<model_tag>/<dataset>_<split>_seed<seed>/{ckpt.pt, best.pt, preds.npz, done.json}
-    results/chemberta_results.csv   columns: model,dataset,split,seed,metric,value
+    (no results file: official metrics are logged afterwards by chemberta_to_harness.py via the root harness.py)
 """
 import argparse
 import json
@@ -318,13 +318,6 @@ def atomic_save(obj, path):
     os.replace(tmp, path)
 
 
-def append_results(csv_path, rows):
-    csv_path = Path(csv_path)
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    new = not csv_path.exists()
-    pd.DataFrame(rows).to_csv(csv_path, mode="a", header=new, index=False)
-
-
 # ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -364,7 +357,8 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--data_dir", default="/home/jovyan/data")
     ap.add_argument("--runs_dir", default="/home/jovyan/runs")
-    ap.add_argument("--results_csv", default="/home/jovyan/results/chemberta_results.csv")
+    ap.add_argument("--project_dir", default="/home/jovyan/CS553_Project",
+                    help="shared project folder (results are logged there by chemberta_to_harness.py)")
     args = ap.parse_args()
 
     epochs = args.epochs or DEFAULT_EPOCHS[args.dataset]
@@ -492,12 +486,9 @@ def main():
     np.savez(out_dir / "preds.npz", y=y_test, p=p_test, mc_mean=mc_mean, mc_std=mc_std,
              test_orig_idx=orig_idx[te], test_smiles=np.array([smiles[i] for i in te]))
 
-    append_results(args.results_csv, [
-        {"model": tag, "dataset": args.dataset, "split": args.split, "seed": args.seed,
-         "metric": k, "value": v} for k, v in res.items()])
     json.dump({"epochs_run": epoch + 1 if epochs > start_epoch else start_epoch, **res},
               open(out_dir / "done.json", "w"))
-    print(f"Done. Results appended to {args.results_csv}")
+    print("Done. Log it with chemberta_to_harness.py")
 
 
 if __name__ == "__main__":

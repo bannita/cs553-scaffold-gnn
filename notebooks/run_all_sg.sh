@@ -21,7 +21,7 @@ for M in $(seq 0 $((MEMBERS - 1))); do
     for SPLIT in scaffold random; do
       for SEED in 0 1 2; do
         echo "=== ${DATASET} ${SPLIT} seed ${SEED} member ${M} ${EXTRA} ==="
-        python chemberta_finetune.py --scaffoldgen_dir "$REPO" --dataset "$DATASET" --split "$SPLIT" \
+        python chemberta_finetune.py --scaffoldgen_dir "$REPO" --project_dir "${PROJECT:-/home/jovyan/CS553_Project}" --dataset "$DATASET" --split "$SPLIT" \
           --seed "$SEED" --member "$M" $EXTRA \
           || echo "!!! FAILED: ${DATASET} ${SPLIT} seed ${SEED} member ${M}"
       done
