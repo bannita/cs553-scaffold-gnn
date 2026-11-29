@@ -1,28 +1,32 @@
 #!/usr/bin/env python
 """
-D-MPNN (Chemprop) logged through the team's shared code, the same way
-Ana M.'s ChemBERTa script does it.
+D-MPNN (Chemprop) for the CS 553 project.
 
 Author: Nino Ghonghadze
 
-For every (dataset, split, seed) it can write three kinds of row:
+Datasets and split files come from scaffoldgen.data. Metrics, logging and
+prediction files all go through the root harness.py. Nothing is written to
+results.csv or results/preds/ -- those belonged to the old
+scaffoldgen.runner, which no longer exists.
 
-    uncertainty = none        one model
-    uncertainty = ensemble    N models trained on the SAME split, averaged
-                              (std across members is the uncertainty)
-    uncertainty = mcdropout   one dropout-trained model, sampled N times
+Model names follow the team convention:
 
-Splits always come from scaffoldgen.data.load_split -- never re-split
-locally. Every run verifies that the molecules it scored are exactly the
-ones in the shared split file before anything is logged.
+    dmpnn       one model
+    dmpnn_mcd   one dropout-trained model, sampled N times (MC dropout)
+    dmpnn_ens   N models on the SAME split, averaged (deep ensemble)
+
+Ensembles use split seed 0 only. The members differ by model seed and are
+tested on exactly the same molecules; the ensemble is logged as seed 0.
 
 Usage on VERNE:
     python dmpnn_sg.py --scaffoldgen_dir /home/jovyan/cs553-scaffold-gnn \
+                       --results_dir /home/jovyan/CS553_Project/results \
                        --datasets bace --splits random scaffold
 
 From a notebook:
     import dmpnn_sg
-    dmpnn_sg.setup('/content/repo')          # or the VERNE path
+    dmpnn_sg.setup('/content/repo',
+                   project_dir='/content/drive/MyDrive/CS553_Project')
     dmpnn_sg.run_one('bace', 'scaffold', 0, variant='none', epochs=50)
 """
 import argparse
@@ -36,35 +40,51 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-MODEL = "dmpnn"
-VARIANTS = ("none", "ensemble", "mcdropout")
-# Ana M.'s scripts take "hiv" on the command line; scaffoldgen calls it
-# "molhiv". Accept either so nobody has to remember which is which.
+VARIANTS = ("none", "mcdropout", "ensemble")
+
+# what the user may type -> what scaffoldgen.data calls it
 SG_NAME = {"hiv": "molhiv", "molhiv": "molhiv", "bace": "bace", "bbbp": "bbbp"}
+# scaffoldgen name -> what harness.py calls it
+HARNESS_NAME = {"molhiv": "ogbg-molhiv", "bace": "bace", "bbbp": "bbbp"}
+# variant -> model name logged by harness
+MODEL_NAME = {"none": "dmpnn", "mcdropout": "dmpnn_mcd", "ensemble": "dmpnn_ens"}
 
-_SG = {}          # filled by setup()
+ENSEMBLE_SPLIT_SEED = 0   # every ensemble member shares this split file
 
-
-def setup(scaffoldgen_dir,
-          data_dir="/home/jovyan/data",
-          splits_dir="/home/jovyan/scaffoldgen/splits",
-          results_dir="/home/jovyan/scaffoldgen/results"):
-    """Point at the shared package. The env vars are read at import time,
-    so they must be set before scaffoldgen is imported."""
-    os.environ["SCAFFOLDGEN_DATA"] = data_dir
-    os.environ["SCAFFOLDGEN_SPLITS"] = splits_dir
-    os.environ["SCAFFOLDGEN_RESULTS"] = results_dir
-    if scaffoldgen_dir not in sys.path:
-        sys.path.insert(0, scaffoldgen_dir)
-    from scaffoldgen import data as D, metrics as M, runner as R
-    _SG.update(D=D, M=M, R=R)
-    return _SG
+_ENV = {}
 
 
-def _sg():
-    if not _SG:
-        raise RuntimeError("call setup(scaffoldgen_dir, ...) first")
-    return _SG["D"], _SG["M"], _SG["R"]
+def setup(scaffoldgen_dir, project_dir=None, data_dir=None, splits_dir=None,
+          results_dir=None):
+    """Point at the shared code and folders.
+
+    harness.py reads CS553_PROJECT at import time, so it is set first.
+    Pass either project_dir, or results_dir (its parent is used).
+    """
+    if project_dir is None:
+        if results_dir is None:
+            raise ValueError("give project_dir or results_dir")
+        project_dir = os.path.dirname(os.path.abspath(results_dir))
+
+    os.environ["CS553_PROJECT"] = project_dir
+    os.environ["SCAFFOLDGEN_DATA"] = data_dir or os.path.join(project_dir, "data")
+    os.environ["SCAFFOLDGEN_SPLITS"] = splits_dir or os.path.join(project_dir, "splits")
+
+    for path in (scaffoldgen_dir, project_dir):
+        if path and path not in sys.path:
+            sys.path.insert(0, path)
+
+    from scaffoldgen import data as D
+    import harness
+
+    _ENV.update(D=D, H=harness, project=project_dir)
+    return _ENV
+
+
+def _env():
+    if not _ENV:
+        raise RuntimeError("call setup(...) first")
+    return _ENV["D"], _ENV["H"]
 
 
 # ---------------------------------------------------------------- chemprop
@@ -72,10 +92,10 @@ def _sg():
 def _parseable(smiles_list):
     """Boolean mask of molecules RDKit can build.
 
-    HIV contains a few SMILES RDKit rejects (unusual metal complexes). Chemprop
-    refuses the whole file if any one of them is present, so they have to be
-    held out of what chemprop sees. They are NOT dropped from the dataset --
-    that would shift every row index and break the shared split files.
+    HIV holds a few SMILES RDKit rejects (metal complexes). Chemprop refuses
+    the whole file if one is present, so they are kept out of what chemprop
+    sees. They are NOT dropped from the dataset -- that would shift every row
+    index and break the shared split files.
     """
     from rdkit import Chem, RDLogger
 
@@ -84,11 +104,10 @@ def _parseable(smiles_list):
 
 
 def _write_inputs(df, sp, work_dir):
-    """One CSV carrying the shared split in a `split` column, so the exact
-    assignment is baked into the file chemprop reads.
+    """One CSV carrying the shared split in a `split` column.
 
-    Returns (all_path, test_path, test_ok) where test_ok is a boolean mask
-    over sp.test saying which test molecules chemprop was given.
+    Returns (all_path, test_path, test_ok); test_ok is a mask over sp.test
+    saying which test molecules chemprop was actually given.
     """
     ok = _parseable(df["smiles"])
 
@@ -102,14 +121,13 @@ def _write_inputs(df, sp, work_dir):
     test_ok = ok[np.asarray(sp.test, dtype=int)]
     n_bad = int((~ok).sum())
     if n_bad:
-        print(f"  {n_bad} molecule(s) in this dataset cannot be parsed by RDKit; "
-              f"{int((~test_ok).sum())} of them are in this test set")
+        print(f"  {n_bad} molecule(s) unparseable by RDKit; "
+              f"{int((~test_ok).sum())} of them in this test set")
 
     all_path = os.path.join(work_dir, "all.csv")
     test_path = os.path.join(work_dir, "test.csv")
     frame.to_csv(all_path, index=False)
-    kept_test = [i for i in sp.test if ok[i]]
-    df.loc[kept_test, ["smiles", "y"]].to_csv(test_path, index=False)
+    df.loc[[i for i in sp.test if ok[i]], ["smiles", "y"]].to_csv(test_path, index=False)
     return all_path, test_path, test_ok
 
 
@@ -160,7 +178,7 @@ def _predict(test_path, checkpoints, preds_path, uncertainty=None,
 
     preds = pd.read_csv(preds_path)
     unc_cols = [c for c in preds.columns
-                if "unc" in c.lower() or "var" in c.lower() or "std" in c.lower()]
+                if any(k in c.lower() for k in ("unc", "var", "std"))]
     prob_cols = [c for c in preds.columns if c != "smiles" and c not in unc_cols]
     y_prob = preds[prob_cols[0]].to_numpy(dtype=float)
     y_unc = preds[unc_cols[0]].to_numpy(dtype=float) if unc_cols else None
@@ -169,21 +187,32 @@ def _predict(test_path, checkpoints, preds_path, uncertainty=None,
 
 # ---------------------------------------------------------------- one run
 
-def run_one(dataset, split, seed, variant="none", epochs=50, members=3,
+def run_one(dataset, split, seed=0, variant="none", epochs=50, members=3,
             dropout_p=0.2, mc_samples=20, checkpoint_root=None, log=True):
-    """Train, predict, verify alignment, then log through the shared runner."""
-    D, M, R = _sg()
+    """Train, predict, then log through harness.evaluate_and_log."""
+    D, H = _env()
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {VARIANTS}")
     if dataset not in SG_NAME:
-        raise ValueError(f"unknown dataset {dataset!r}; expected one of {sorted(SG_NAME)}")
-    dataset = SG_NAME[dataset]
+        raise ValueError(f"unknown dataset {dataset!r}; use one of {sorted(SG_NAME)}")
 
-    df = D.load_dataset(dataset)
-    sp = D.load_split(dataset, split, seed)
+    sg_dataset = SG_NAME[dataset]
+    h_dataset = HARNESS_NAME[sg_dataset]
+    model_name = MODEL_NAME[variant]
+
+    if variant == "ensemble":
+        # Every member must be tested on exactly the same molecules, so the
+        # ensemble always uses one split file and is logged as that seed.
+        if seed != ENSEMBLE_SPLIT_SEED:
+            print(f"  [ensemble] forcing split seed {ENSEMBLE_SPLIT_SEED} "
+                  f"(asked for {seed}); members differ by model seed only")
+        seed = ENSEMBLE_SPLIT_SEED
+
+    df = D.load_dataset(sg_dataset)
+    sp = D.load_split(sg_dataset, split, seed)
     test_idx = np.asarray(sp.test, dtype=np.int64)
 
-    tag = f"{MODEL}_{dataset}_{split}_seed{seed}_{variant}"
+    tag = f"{model_name}_{h_dataset}_{split}_seed{seed}"
     print(f"\n=== {tag}: {len(sp.train)} train / {len(sp.valid)} val / "
           f"{len(test_idx)} test", flush=True)
 
@@ -203,7 +232,7 @@ def run_one(dataset, split, seed, variant="none", epochs=50, members=3,
         if variant == "ensemble":
             if len(ckpts) < 2:
                 raise RuntimeError(
-                    f"ensemble needs >= 2 members, found {len(ckpts)} in {out_dir}")
+                    f"ensemble needs >= 2 members, found {len(ckpts)}")
             y_prob, y_unc = _predict(test_path, ckpts,
                                      os.path.join(work_dir, "p.csv"),
                                      uncertainty="ensemble")
@@ -218,83 +247,91 @@ def run_one(dataset, split, seed, variant="none", epochs=50, members=3,
 
         y_true = df.loc[test_idx, "y"].to_numpy(dtype=np.int8)
 
-        # chemprop only saw the parseable test molecules. Expand the
-        # predictions back to the full shared test set so test_idx still
-        # matches load_split().test exactly -- the familiarity analysis and
-        # Ana M.'s alignment check both depend on that.
         if len(y_prob) != int(test_ok.sum()):
             raise RuntimeError(
                 f"scored {len(y_prob)} molecules but gave chemprop "
                 f"{int(test_ok.sum())} -- refusing to log")
 
         if not test_ok.all():
-            # An unparseable molecule gets the training base rate: the model
-            # genuinely has no information about it, and guessing the prior
-            # is the honest stand-in. Say so in the write-up.
+            # The model cannot featurize these at all, so the training base
+            # rate is the honest stand-in. Keeps test_idx aligned with the
+            # shared split, which the familiarity analysis requires.
             prior = float(df.loc[list(sp.train), "y"].mean())
             full = np.full(len(test_idx), prior, dtype=float)
             full[test_ok] = y_prob
             y_prob = full
             if y_unc is not None:
-                full_u = np.full(len(test_idx), np.nan, dtype=float)
+                full_u = np.zeros(len(test_idx), dtype=float)
                 full_u[test_ok] = y_unc
                 y_unc = full_u
             print(f"  {int((~test_ok).sum())} unscoreable test molecule(s) "
-                  f"filled with the training base rate {prior:.4f}")
+                  f"scored at the training base rate {prior:.4f}")
 
-        metrics = M.summarize(y_true, y_prob, uncertainty=y_unc)
-        if log:
-            notes = ""
-            if not test_ok.all():
-                notes = f"unparseable_test={int((~test_ok).sum())};"
-            if variant == "ensemble":
-                notes += f"members={len(ckpts)}"
-            elif variant == "mcdropout":
-                notes += f"mc_samples={mc_samples},p={dropout_p}"
-            R.log_metrics(MODEL, dataset, split, seed, metrics,
-                          uncertainty=variant, notes=notes)
-            R.save_predictions(MODEL, dataset, split, seed, test_idx,
-                               y_true, y_prob, uncertainty=y_unc, kind=variant)
-        print(f"  roc_auc {metrics['roc_auc']:.4f}  pr_auc {metrics['pr_auc']:.4f}"
-              f"  ece {metrics['ece']:.4f}", flush=True)
+        if not log:
+            return H.compute_metrics(y_true, y_prob)
+
+        extra = {}
+        if y_unc is not None:
+            extra["y_std"] = y_unc
+        metrics = H.evaluate_and_log(model_name, h_dataset, split, seed,
+                                     y_true, y_prob, test_idx=test_idx, **extra)
+        print(f"  [{model_name}] roc_auc {metrics['roc_auc']:.4f}  "
+              f"pr_auc {metrics['pr_auc']:.4f}  ece {metrics['ece']:.4f}",
+              flush=True)
         return metrics
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def run_grid(datasets=("bace",), splits=("random", "scaffold"), seeds=(0, 1, 2),
-             variants=("none",), skip_logged=True, **kw):
-    """Run many combinations, skipping anything already in results.csv."""
-    D, M, R = _sg()
-    done = set()
-    if skip_logged and os.path.exists(R.RESULTS_CSV):
-        old = pd.read_csv(R.RESULTS_CSV, keep_default_na=False)
-        done = set(zip(old["model"], old["dataset"], old["split"],
-                       old["seed"].astype(int), old["uncertainty"]))
+def _already_done(H):
+    """(model, dataset, split, seed) already present in the harness results."""
+    try:
+        res = H.load_results()
+    except Exception:
+        return set()
+    if res is None or len(res) == 0:
+        return set()
+    return set(zip(res["model"], res["dataset"], res["split"],
+                   res["seed"].astype(int)))
 
-    datasets = [SG_NAME.get(d, d) for d in datasets]
+
+def run_grid(datasets=("bace",), splits=("random", "scaffold"), seeds=(0, 1, 2),
+             variants=("none",), skip_done=True, **kw):
+    """Run many combinations, skipping anything the harness has already logged."""
+    D, H = _env()
+    done = _already_done(H) if skip_done else set()
+
     for dataset in datasets:
+        sg = SG_NAME.get(dataset, dataset)
+        h_dataset = HARNESS_NAME[sg]
         for split in splits:
-            for seed in seeds:
-                for variant in variants:
-                    if (MODEL, dataset, split, seed, variant) in done:
-                        print(f"[skip] already logged: {dataset}/{split}/"
-                              f"seed{seed}/{variant}")
+            for variant in variants:
+                # ensembles only ever run at the shared split seed
+                use_seeds = (ENSEMBLE_SPLIT_SEED,) if variant == "ensemble" else seeds
+                for seed in use_seeds:
+                    key = (MODEL_NAME[variant], h_dataset, split, int(seed))
+                    if key in done:
+                        print(f"[skip] already logged: {'/'.join(map(str, key))}")
                         continue
                     try:
                         run_one(dataset, split, seed, variant=variant, **kw)
+                        done.add(key)
                     except Exception as exc:
-                        print(f"[FAILED] {dataset}/{split}/seed{seed}/{variant}: "
+                        print(f"[FAILED] {'/'.join(map(str, key))}: "
                               f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scaffoldgen_dir", required=True)
-    ap.add_argument("--data_dir", default="/home/jovyan/data")
-    ap.add_argument("--splits_dir", default="/home/jovyan/scaffoldgen/splits")
-    ap.add_argument("--results_dir", default="/home/jovyan/scaffoldgen/results")
-    ap.add_argument("--checkpoint_root", default="/home/jovyan/checkpoints")
+    ap.add_argument("--scaffoldgen_dir", required=True,
+                    help="the cloned repo (holds scaffoldgen/ and harness.py)")
+    ap.add_argument("--project_dir", default=None,
+                    help="shared CS553_Project folder")
+    ap.add_argument("--results_dir", default=None,
+                    help="shared results folder; its parent is used as the project folder")
+    ap.add_argument("--data_dir", default=None)
+    ap.add_argument("--splits_dir", default=None)
+    ap.add_argument("--checkpoint_root", default=None)
     ap.add_argument("--datasets", nargs="+", default=["bace"])
     ap.add_argument("--splits", nargs="+", default=["random", "scaffold"])
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
@@ -305,9 +342,10 @@ def main():
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
 
-    setup(a.scaffoldgen_dir, a.data_dir, a.splits_dir, a.results_dir)
+    setup(a.scaffoldgen_dir, project_dir=a.project_dir, data_dir=a.data_dir,
+          splits_dir=a.splits_dir, results_dir=a.results_dir)
     run_grid(datasets=a.datasets, splits=a.splits, seeds=a.seeds,
-             variants=a.variants, skip_logged=not a.force,
+             variants=a.variants, skip_done=not a.force,
              epochs=a.epochs, members=a.members, mc_samples=a.mc_samples,
              checkpoint_root=a.checkpoint_root)
 
