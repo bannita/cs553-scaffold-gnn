@@ -257,13 +257,13 @@ check("two seeds per split",
 check("one results file per model, named for the model",
       (harness.RESULTS_DIR / "rf.csv").exists())
 for split in ("random", "scaffold"):
-    z = harness.load_predictions("rf", DS, split, 0)
-    try:
-        check(f"{split}: prediction file carries test_idx", "test_idx" in z.files)
-        check(f"{split}: test_idx matches the split file",
-              list(z["test_idx"]) == list(D.load_split(DS, split, 0).test))
-    finally:
-        z.close()   # np.load keeps the .npz open; Windows will not delete it otherwise
+    # F._read_predictions normalises the two shapes harness.load_predictions
+    # can return (an open NpzFile on older harness.py, a dict of copied arrays
+    # on newer) and closes the handle either way.
+    z = F._read_predictions("rf", DS, split, 0)
+    check(f"{split}: prediction file carries test_idx", "test_idx" in z)
+    check(f"{split}: test_idx matches the split file",
+          list(z["test_idx"]) == list(D.load_split(DS, split, 0).test))
 
 gap = harness.scaffold_gap("roc_auc")
 check("scaffold_gap builds a gap column", "gap" in gap.columns)

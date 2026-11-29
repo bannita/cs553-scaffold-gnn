@@ -114,6 +114,33 @@ def summarize_by_bin(y_true, y_prob, bin_idx, labels, sim=None) -> dict:
 # --------------------------------------------------------------------------
 # similarity
 # --------------------------------------------------------------------------
+def _read_predictions(model: str, dataset: str, split: str, seed: int,
+                      pred_dir=None) -> dict:
+    """One prediction file as a plain dict of arrays.
+
+    harness.load_predictions returns different things depending on which
+    version of harness.py is installed:
+
+      older   an NpzFile -- lazy, and it keeps the .npz open until closed.
+              Leaving it open leaks a handle per file, and on Windows an open
+              file cannot be deleted, which broke the harness's own tests.
+      newer   a dict of already-copied arrays, which fixes that.
+
+    Both are handled here so this module works against either, and so a
+    teammate pulling one version does not break the other's analysis.
+    """
+    z = harness.load_predictions(
+        model, D.harness_name(dataset), split, seed, pred_dir)
+    if isinstance(z, dict):
+        return z
+    try:                                   # NpzFile: copy out, then close
+        return {k: np.asarray(z[k]) for k in z.files}
+    finally:
+        close = getattr(z, "close", None)
+        if close is not None:
+            close()
+
+
 def test_similarity(dataset: str, split: str, seed: int):
     """(similarity, split, keep) for one split, computed once and cached.
 
@@ -230,20 +257,14 @@ def analyze(model: str, dataset: str, split: str, seed: int, log: bool = True,
 
     Returns (binned, sim, bins, edges). edges is None for fixed binning.
     """
-    # np.load on an .npz is lazy and holds the file open, so close it. Reading
-    # a key inside the `with` gives a real array that outlives it. Leaving
-    # these open leaks a handle per prediction file -- analyze_all() over six
-    # models opens six -- and on Windows an open file cannot be deleted, which
-    # is what makes the harness's own tests fail there.
-    with harness.load_predictions(
-            model, D.harness_name(dataset), split, seed, pred_dir) as z:
-        if "test_idx" not in z.files:
-            raise ValueError(
-                f"{model}: prediction file has no test_idx, so its rows cannot "
-                "be matched to molecules. Re-save it passing test_idx=... to "
-                "the harness."
-            )
-        y_true, y_prob, test_idx = z["y_true"], z["y_prob"], z["test_idx"]
+    z = _read_predictions(model, dataset, split, seed, pred_dir)
+    if "test_idx" not in z:
+        raise ValueError(
+            f"{model}: prediction file has no test_idx, so its rows cannot "
+            "be matched to molecules. Re-save it passing test_idx=... to "
+            "the harness."
+        )
+    y_true, y_prob, test_idx = z["y_true"], z["y_prob"], z["test_idx"]
 
     sim, sp, keep = test_similarity(dataset, split, seed)
     if [int(i) for i in test_idx] != [int(i) for i in sp.test]:
