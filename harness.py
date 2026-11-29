@@ -222,7 +222,13 @@ def save_predictions(model, dataset, split, seed, y_true, y_prob, test_idx=None,
             raise ValueError("test_idx must have one entry per test molecule.")
         arrays["test_idx"] = test_idx
     for k, v in extra.items():
-        arrays[k] = np.asarray(v)
+        value = np.asarray(v)
+        if value.ndim > 0 and value.shape[0] != y_true.shape[0]:
+            raise ValueError(
+                f"extra prediction array {k!r} must have one value per test molecule; "
+                f"got {value.shape[0]} for {y_true.shape[0]} predictions"
+            )
+        arrays[k] = value
     path = pred_dir / f"{model}__{dataset}__{split}__seed{int(seed)}.npz"
     np.savez_compressed(path, **arrays)
     return path
@@ -285,7 +291,16 @@ def run_seeds(model, train_predict_fn, dataset, split, seeds=SEEDS, results_dir=
 def load_results(results_dir=None) -> pd.DataFrame:
     """Combine every results/<model>.csv into one long table (model, dataset, split, seed, metric, value)."""
     results_dir = Path(results_dir) if results_dir else RESULTS_DIR
-    files = sorted(results_dir.glob("*.csv"))
+    files = []
+    for path in sorted(results_dir.glob("*.csv")):
+        # Analysis tables (for example familiarity.csv) do not belong to the
+        # canonical long-format model-results table.
+        try:
+            columns = set(pd.read_csv(path, nrows=0).columns)
+        except (OSError, pd.errors.EmptyDataError):
+            continue
+        if set(COLUMNS).issubset(columns):
+            files.append(path)
     if not files:
         return pd.DataFrame(columns=COLUMNS)
     return pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
