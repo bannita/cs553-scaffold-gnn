@@ -31,8 +31,8 @@ import os
 import random
 import re
 import tempfile
+import time
 from contextlib import contextmanager
-import fcntl
 from pathlib import Path
 
 import numpy as np
@@ -97,8 +97,11 @@ def _check_arrays(y_true, y_prob):
 
 
 def _check_names(model: str, dataset: str, split: str, seed: int) -> None:
-    if not _MODEL_NAME_RE.match(model):
-        raise ValueError(f"Bad model name {model!r}: use only letters, digits, '_', '-' and '.'")
+    if not _MODEL_NAME_RE.match(model) or "__" in model:
+        raise ValueError(
+            f"Bad model name {model!r}: use only letters, digits, '_', '-' and '.', and never two underscores in a row "
+            f"(__ separates the fields in prediction file names)"
+        )
     if dataset not in DATASETS:
         raise ValueError(f"Unknown dataset {dataset!r}. Use one of {DATASETS}")
     if split not in SPLITS:
@@ -174,22 +177,68 @@ def _atomic_write_csv(df: pd.DataFrame, path: Path) -> None:
     os.close(fd)
     try:
         df.to_csv(tmp, index=False)
-        os.replace(tmp, path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # Windows: someone is reading the file right now; try again shortly
+                if attempt == 9:
+                    raise
+                time.sleep(0.1)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
 
 
 @contextmanager
-def _exclusive_file_lock(path: Path):
-    """Hold an inter-process lock for the duration of a read/modify/write."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+def _exclusive_file_lock(path: Path, timeout: float = 120.0, poll: float = 0.05, stale_after: float = 600.0):
+    """
+    Hold an inter-process lock for the duration of a read/modify/write of one results file.
+
+    Implemented with a lock DIRECTORY (<path>.d) instead of fcntl.flock: os.mkdir is atomic on every platform,
+    while fcntl exists only on Unix and importing it made this whole module unimportable on Windows. (On Windows,
+    writing without a lock does not just lose rows, os.replace fails with PermissionError.)
+
+    The lock is held for milliseconds. A run killed inside that window (for example a Colab disconnect) leaves the
+    directory behind. We wait up to `timeout` seconds; a lock older than `stale_after` seconds (a real write never
+    takes anywhere near that long) is treated as left over by a killed run and removed. Otherwise we raise an error
+    that names the directory to delete.
+
+    The lock protects processes sharing one file system. Two people writing the SAME model's file from different
+    machines at the same moment are not protected, which is why every model has its own file and its own owner.
+    """
+    lock_dir = Path(str(path) + ".d")
+    lock_dir.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
         try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            os.mkdir(lock_dir)
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(lock_dir)
+            except OSError:
+                continue  # it was released between mkdir and stat: try again right away
+            if age > stale_after:
+                try:
+                    os.rmdir(lock_dir)
+                    print(f"WARNING: removed a stale lock ({age:.0f}s old) left by an interrupted run: {lock_dir}")
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out after {timeout:g}s waiting for {lock_dir}. If no other run is writing results, a "
+                    f"previous run was killed while holding the lock: delete that directory."
+                )
+            time.sleep(poll)
+    try:
+        yield
+    finally:
+        try:
+            os.rmdir(lock_dir)
+        except OSError:
+            pass
 
 
 def log_results(model, dataset, split, seed, metrics: dict, results_dir=None) -> Path:
@@ -281,11 +330,15 @@ def load_predictions(model, dataset, split, seed, pred_dir=None):
 def evaluate_and_log(
     model, dataset, split, seed, y_true, y_prob, test_idx=None, results_dir=None, pred_dir=None, **extra
 ) -> dict:
-    """Compute metrics for one run, log them, save predictions. Returns the metrics dict."""
+    """
+    Compute metrics for one run, save predictions, log results. Returns the metrics dict.
+    Predictions are saved first: if anything about them is invalid (wrong-length extra array, bad test_idx) it fails
+    before any result row is written, so results never exist without their prediction file.
+    """
     _check_names(model, dataset, split, seed)
     metrics = compute_metrics(y_true, y_prob)
-    log_results(model, dataset, split, seed, metrics, results_dir)
     save_predictions(model, dataset, split, seed, y_true, y_prob, test_idx, pred_dir, **extra)
+    log_results(model, dataset, split, seed, metrics, results_dir)
     return metrics
 
 
