@@ -96,9 +96,9 @@ def test_run_seeds_logs_and_overwrites():
         # predictions saved and loadable, with extras
         f = pred / "rf__bace__random__seed1.npz"
         assert f.exists()
-        z = np.load(f)
-        assert set(z.files) == {"y_true", "y_prob", "test_idx", "y_std"}
-        assert z["test_idx"][0] == 1000
+        with np.load(f) as z:  # closed again right away (an open handle blocks cleanup on Windows)
+            assert set(z.files) == {"y_true", "y_prob", "test_idx", "y_std"}
+            assert z["test_idx"][0] == 1000
 
 
 def test_summary_and_gap():
@@ -136,6 +136,94 @@ def test_prediction_integrity_and_analysis_csv_filtering():
             res / "familiarity.csv", index=False
         )
         assert harness.load_results(res).empty
+
+
+# ---------------- lock, write order, naming (new) ----------------
+def _lock_worker(args):
+    """Runs in a separate process: logs two result sets into the SAME results file."""
+    results_dir, seed = args
+    import harness as h  # fresh import inside the worker process
+
+    y = np.array([0, 1, 0, 1, 1, 0, 0, 1])
+    p = np.array([0.1, 0.9, 0.2, 0.8, 0.7, 0.3, 0.4, 0.6])
+    for split in ("random", "scaffold"):
+        h.log_results("shared_model", "bace", split, seed, h.compute_metrics(y, p), results_dir)
+    return seed
+
+
+def test_concurrent_processes_lose_no_rows():
+    import multiprocessing as mp
+
+    with tempfile.TemporaryDirectory() as d:
+        n_proc = 8
+        # "spawn" is how Windows starts processes, so this exercises the strictest case everywhere
+        with mp.get_context("spawn").Pool(4) as pool:
+            pool.map(_lock_worker, [(d, s) for s in range(n_proc)])
+        df = pd.read_csv(Path(d) / "shared_model.csv")
+        assert len(df) == n_proc * 2 * len(harness.METRICS), f"rows were lost: {len(df)}"
+        assert not df.duplicated(["dataset", "split", "seed", "metric"]).any()
+        assert not (Path(d) / "shared_model.csv.lock.d").exists()  # the lock is always released
+
+
+def test_lock_released_after_error_and_stale_lock_is_removed():
+    with tempfile.TemporaryDirectory() as d:
+        lock = Path(d) / "x.csv.lock"
+        try:
+            with harness._exclusive_file_lock(lock):
+                raise RuntimeError("boom")
+        except RuntimeError:
+            pass
+        assert not Path(str(lock) + ".d").exists()  # released even though the body failed
+        # a lock left behind by a killed run: old enough -> removed and replaced
+        import os, time
+
+        stale = Path(str(lock) + ".d")
+        stale.mkdir()
+        old = time.time() - 3600
+        os.utime(stale, (old, old))
+        with harness._exclusive_file_lock(lock, timeout=5):
+            pass
+        # a FRESH lock held by someone else is respected: we time out with a clear message
+        fresh = Path(str(lock) + ".d")
+        fresh.mkdir()
+        try:
+            with harness._exclusive_file_lock(lock, timeout=0.3):
+                raise AssertionError("should not get the lock")
+        except TimeoutError as e:
+            assert "delete that directory" in str(e)
+        fresh.rmdir()
+
+
+def test_no_result_rows_without_predictions_and_double_underscore_names():
+    y = np.array([0, 1, 0, 1])
+    p = np.array([0.1, 0.9, 0.2, 0.8])
+    with tempfile.TemporaryDirectory() as d:
+        res, pred = Path(d) / "results", Path(d) / "predictions"
+        try:  # a wrong-length extra array is rejected ...
+            harness.evaluate_and_log("rf", "bace", "random", 0, y, p, results_dir=res, pred_dir=pred, y_std=np.zeros(3))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError")
+        assert not (res / "rf.csv").exists()  # ... and no result row was written for it
+        assert not list(pred.glob("*.npz")) if pred.exists() else True
+        for bad in ("rf__ens", "a b", "x/y"):
+            try:
+                harness.log_results(bad, "bace", "random", 0, {"roc_auc": 0.5}, res)
+            except ValueError:
+                continue
+            raise AssertionError(f"expected ValueError for {bad!r}")
+
+
+def test_load_predictions_returns_plain_arrays_not_open_files():
+    y = np.array([0, 1, 0, 1])
+    p = np.array([0.1, 0.9, 0.2, 0.8])
+    with tempfile.TemporaryDirectory() as d:
+        pred = Path(d)
+        harness.save_predictions("rf", "bace", "random", 0, y, p, np.arange(4), pred, y_std=np.full(4, 0.1))
+        z = harness.load_predictions("rf", "bace", "random", 0, pred)
+        assert isinstance(z, dict) and set(z) == {"y_true", "y_prob", "test_idx", "y_std"}
+        (pred / "rf__bace__random__seed0.npz").unlink()  # deleting works at once: no handle was left open
 
 
 if __name__ == "__main__":
