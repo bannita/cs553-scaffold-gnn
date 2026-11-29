@@ -96,7 +96,7 @@ def test_run_rf_end_to_end():
         assert (auc > 0.65).all(), f"RF should find the planted signal, got {auc.tolist()}"
         # seed k used split file k: saved test rows equal that file's test rows
         for k in range(3):
-            z = np.load(pred / f"rf__bace__scaffold__seed{k}.npz")
+            z = harness.load_predictions("rf", "bace", "scaffold", k, pred)
             want = fb.load_split("bace", "scaffold", k, d / "data")["test"]
             assert np.array_equal(z["test_idx"], want)
             assert np.array_equal(z["y_true"], y[want])
@@ -163,15 +163,15 @@ def test_run_ffn_bookkeeping_with_fake_network():
             assert len(ffn) == 2 * 3 * 3 and len(mcd) == 2 * 3 * 3
             assert len(ens) == 2 * 1 * 3 and set(ens["seed"]) == {0}
             for k in range(3):  # seed k used split file k
-                z = np.load(pred / f"ffn__bace__scaffold__seed{k}.npz")
+                z = harness.load_predictions("ffn", "bace", "scaffold", k, pred)
                 assert np.array_equal(z["test_idx"], fb.load_split("bace", "scaffold", k, d / "data")["test"])
             # MC-dropout predictions carry their spread
-            z = np.load(pred / "ffn_mcd__bace__random__seed1.npz")
-            assert "y_std" in z.files and np.allclose(z["y_std"], 0.05)
+            z = harness.load_predictions("ffn_mcd", "bace", "random", 1, pred)
+            assert "y_std" in z and np.allclose(z["y_std"], 0.05)
             # ensemble: tested on the FIRST seed's split file, has member spread and member count
-            z = np.load(pred / "ffn_ens__bace__scaffold__seed0.npz")
+            z = harness.load_predictions("ffn_ens", "bace", "scaffold", 0, pred)
             assert np.array_equal(z["test_idx"], fb.load_split("bace", "scaffold", 0, d / "data")["test"])
-            assert "y_std" in z.files and int(z["n_members"]) == 3 and z["y_std"].max() > 0  # members differ
+            assert "y_std" in z and int(z["n_members"]) == 3 and z["y_std"].max() > 0  # members differ
             assert (res / "ffn_configs.json").exists()
             # everything flows back through the harness
             assert {"ffn", "ffn_mcd", "ffn_ens"} <= set(harness.load_results(res)["model"])
