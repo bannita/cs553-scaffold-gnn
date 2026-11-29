@@ -1,2 +1,2 @@
-"""Scaffold generalization in molecular bioactivity prediction (CS 553)."""
-__all__ = ["data", "metrics", "runner", "baselines", "familiarity"]
+"""Shared data and familiarity utilities for the CS 553 project."""
+__all__ = ["data", "familiarity"]
