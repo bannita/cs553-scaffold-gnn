@@ -49,7 +49,9 @@ The repository is public. Never commit passwords, tokens, personal information, 
 - Seeds: `0`, `1`, `2`.
 - Never create a local split or change the shared split files.
 - For a normal model, seed `k` uses split file seed `k` and model seed `k`.
-- An ensemble must evaluate all members on the same test molecules. Use split file seed 0, train members with different model seeds, and log the ensemble as seed 0.
+- Every model, including ensembles and MC-dropout variants, must be evaluated for all three split seeds: `0`, `1`, and `2`.
+- For ensemble seed `k`, every ensemble member must use split file seed `k`, so all members are evaluated on the same test molecules. Members should still use different model seeds.
+- Ensemble results are logged separately for seeds `0`, `1`, and `2`, then summarized using their three-seed mean and standard deviation. Do not report an ensemble from seed 0 alone as the overall result.
 - `scaffold_official` files exist as an exploratory comparison, but are not part of the official results until the team agrees to add that split to `harness.py`.
 
 ## Running Ani's fingerprint baselines
@@ -74,7 +76,12 @@ calibration.plot_reliability("ffn_mcd", "ogbg-molhiv", "scaffold", 0)
 calibration.ece_table()
 calibration.coverage_report(["rf", "ffn", "ffn_mcd", "ffn_ens"])
 calibration.plot_all_reliability()
+calibration.plot_all_comparisons()
 ```
+
+`plot_all_comparisons()` creates one seed-aggregated reliability plot for
+each dataset and split. These comparison plots are easier to read than
+looking at many individual MolHIV seed plots.
 
 ## How every model must use the harness
 
