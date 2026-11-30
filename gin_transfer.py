@@ -194,6 +194,27 @@ def dataset_name(name: str) -> str:
     return {"molhiv": "ogbg-molhiv", "bace": "ogbg-molbace", "bbbp": "ogbg-molbbbp"}[name]
 
 
+# The shared split files are named molhiv_*, bace_*, bbbp_*. Deriving that by
+# stripping "ogbg-" from the OGB name gives molbace / molbbbp, which match
+# nothing, so BACE and BBBP could never find their split file -- only MolHIV
+# worked, because its OGB name happens to strip to the right thing.
+SPLIT_PREFIX = {
+    "ogbg-molhiv": "molhiv",
+    "ogbg-molbace": "bace",
+    "ogbg-molbbbp": "bbbp",
+}
+
+
+def split_prefix(ogb_name: str) -> str:
+    """The prefix scaffoldgen.data writes split files under."""
+    try:
+        return SPLIT_PREFIX[ogb_name]
+    except KeyError:
+        raise ValueError(
+            f"no shared split files for {ogb_name!r}; "
+            f"expected one of {sorted(SPLIT_PREFIX)}") from None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="ogbg-molhiv", choices=["ogbg-molhiv", "ogbg-molbace", "ogbg-molbbbp", "molhiv", "bace", "bbbp"])
@@ -207,7 +228,15 @@ def main() -> None:
     ap.add_argument("--pretrain-limit", type=int, default=0, help="nonzero smoke-test limit")
     ap.add_argument("--pretrained-checkpoint", type=Path, default=None)
     ap.add_argument("--save-pretrained", type=Path, default=None)
-    ap.add_argument("--output", type=Path, default=Path("results/gin_transfer.csv"))
+    # NOT results/: this file is a development log, not a team result. It
+    # labels both transfer modes model="gin" and adds a "transfer" column, so
+    # its columns are a superset of the harness schema -- dropped into
+    # results/ it would be picked up by harness.load_results and the two modes
+    # would be averaged into one "gin" model, silently. Official numbers come
+    # from gin_harness_runner.py, which logs gin_pretrained / gin_scratch
+    # through the harness.
+    ap.add_argument("--output", type=Path, default=Path("gin_transfer_dev.csv"),
+                    help="development log; do NOT write it into results/")
     args = ap.parse_args()
     seed_everything(args.seed)
     name = dataset_name(args.dataset)
@@ -219,7 +248,7 @@ def main() -> None:
     else:
         n = len(ds)
     split_dir = args.splits_dir or (args.data_root / "splits")
-    short = name.removeprefix("ogbg-")
+    short = split_prefix(name)
     split_path = split_dir / f"{short}_{args.split}_seed{args.seed}.json"
     if args.pretrain_limit:
         # smoke test uses the first examples and a deterministic local split
@@ -250,6 +279,14 @@ def main() -> None:
         for metric, value in metrics.items():
             results.append({"model": "gin", "transfer": mode, "dataset": short, "split": args.split, "seed": args.seed, "metric": metric, "value": value})
         print(mode, metrics, flush=True)
+    if args.output.resolve().parent.name == "results":
+        raise SystemExit(
+            f"refusing to write {args.output} into a results/ directory.\n"
+            f"This CSV labels both transfer modes model=\"gin\", so the harness "
+            f"would load it and average pretrained with scratch into one "
+            f"model. Official GIN numbers come from gin_harness_runner.py; "
+            f"point --output somewhere else."
+        )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8") as f:
         f.write("model,transfer,dataset,split,seed,metric,value\n")
