@@ -10,8 +10,8 @@ exactly the molecules of the shared split file, and calls harness.evaluate_and_l
 What gets logged (model names follow the README):
     chemberta        member 0 of each split seed k  (seeds 0, 1, 2)
     chemberta_mcd    the SAME model with dropout on, 20 samples averaged; spread saved as y_std (seeds 0, 1, 2)
-    chemberta_ens    deep ensemble: the members trained on split seed 0, averaged; spread saved as y_std.
-                     Logged as seed 0 ONLY, as the README requires (ensembles use split file seed 0).
+    chemberta_ens    deep ensemble: the members trained on one split seed, averaged; spread saved as y_std.
+                     Default: logged as seed 0 ONLY, as the README requires. With --ens_seeds all: one per seed.
 For the random-init comparison use --tag chemberta_scratch --prefix chemberta_scratch.
 
 Usage (VERNE):
@@ -48,6 +48,9 @@ def main():
                     help="the shared split files (<dataset>_<split>_seed<k>.json) the runs must match")
     ap.add_argument("--ens_members", type=int, default=3, help="members needed to log the ensemble")
     ap.add_argument("--mc_samples", type=int, default=20)
+    ap.add_argument("--ens_seeds", choices=("0", "all"), default="0",
+                    help="'0' (README rule): log the ensemble once, as seed 0. 'all': log one ensemble per split "
+                         "seed (0, 1, 2), each from its own 3 members. Use 'all' only if the team agrees to it.")
     args = ap.parse_args()
 
     os.environ["CS553_PROJECT"] = args.project_dir       # read by harness at import time
@@ -71,7 +74,10 @@ def main():
             raise SystemExit(f"Shared split file missing: {path}")
         want = np.asarray(json.loads(path.read_text())["test"], dtype=np.int64)
         mids = sorted(members)
-        P = {k: np.load(members[k] / "preds.npz", allow_pickle=True) for k in mids}
+        P = {}
+        for k in mids:  # load into plain dicts and close each file right away
+            with np.load(members[k] / "preds.npz", allow_pickle=True) as z:
+                P[k] = {name: z[name] for name in z.files if name != "test_smiles"}
         bad = [k for k in mids if not np.array_equal(np.asarray(P[k]["test_orig_idx"], dtype=np.int64), want)]
         if bad:
             print(f"[skip] {hds} {split} seed {seed}: members {bad} were NOT scored on the shared split file")
@@ -86,14 +92,15 @@ def main():
                                  test_idx=want, y_std=np.asarray(first["mc_std"], dtype=np.float64))
         n_ok += 1
         # README: an ensemble uses split file seed 0 and is logged as seed 0
-        if seed == 0:
+        # (--ens_seeds all: one ensemble per split seed, members share that seed's test set)
+        if seed == 0 or args.ens_seeds == "all":
             if len(mids) >= args.ens_members:
                 stack = np.stack([clip(P[k]["p"]) for k in mids])
-                m = harness.evaluate_and_log(args.prefix + "_ens", hds, split, 0, y, stack.mean(0), test_idx=want,
+                m = harness.evaluate_and_log(args.prefix + "_ens", hds, split, seed, y, stack.mean(0), test_idx=want,
                                              y_std=stack.std(0), n_members=np.array(len(mids)))
-                print(f"[ens] {hds} {split}: {len(mids)} members  ROC-AUC {m['roc_auc']:.4f}  ECE {m['ece']:.4f}")
+                print(f"[ens] {hds} {split} seed {seed}: {len(mids)} members  ROC-AUC {m['roc_auc']:.4f}  ECE {m['ece']:.4f}")
             else:
-                print(f"[no ensemble] {hds} {split} seed 0: only {len(mids)} member(s), need {args.ens_members}")
+                print(f"[no ensemble] {hds} {split} seed {seed}: only {len(mids)} member(s), need {args.ens_members}")
 
     print(f"\nLogged {n_ok} (dataset, split, seed) groups, skipped {n_skip}.")
     print(f"Results:     {harness.RESULTS_DIR}")
