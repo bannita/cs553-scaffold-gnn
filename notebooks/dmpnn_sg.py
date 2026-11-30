@@ -306,6 +306,12 @@ def _already_done(H):
         return set()
     if res is None or len(res) == 0:
         return set()
+    # Other models log aggregate rows whose seed is a label such as "all"
+    # rather than a number. Those are not per-seed runs, so drop them instead
+    # of letting astype(int) raise and take the whole grid down with it.
+    res = res.copy()
+    res["seed"] = pd.to_numeric(res["seed"], errors="coerce")
+    res = res[res["seed"].notna()]
     return set(zip(res["model"], res["dataset"], res["split"],
                    res["seed"].astype(int)))
 
