@@ -12,8 +12,8 @@ translates between the two.
 
 IMPORTANT convention (from Ana B.'s split files): split file seed k is a DIFFERENT split from seed k-1.
 So "seed k" means "use split file k AND model seed k". Mean +/- std over the 3 seeds therefore includes
-split-to-split variation. (A deep ensemble needs ONE shared test set, so ensembles must use a single split
-file, see the notes in the README.)
+split-to-split variation. For an ensemble, all members within ensemble seed k use split file k, but the
+ensemble itself is evaluated for every official split seed.
 
 Everything is logged through harness.py, so the numbers are computed exactly like every other model's.
 
@@ -210,9 +210,9 @@ def run_rf(
 #   ffn      one network per seed k, trained and tested on split file k          -> seeds 0, 1, 2
 #   ffn_mcd  the SAME network as ffn, but predicting with dropout switched on:
 #            20 stochastic passes averaged (Gal & Ghahramani); spread saved as y_std -> seeds 0, 1, 2
-#   ffn_ens  deep ensemble: 3 networks with different model seeds, all trained and tested on ONE split
-#            file (the first seed's), probabilities averaged; spread saved as y_std    -> logged as seed 0
-# The ensemble uses a single split because every member must be tested on the same molecules.
+#   ffn_ens  deep ensemble: 3 networks with different model seeds, all trained and tested on the
+#            same split file for each seed k, probabilities averaged; spread saved as y_std
+#            -> logged separately for seeds 0, 1, and 2
 #
 # No class weighting (same reason as the RF: it would inflate the predicted probability of the rare class
 # and make ECE look bad for the wrong reason). Early stopping uses validation log-loss, which rewards
@@ -356,7 +356,7 @@ def run_ffn(
     Full FFN pipeline for one dataset. For each split type:
       1. pick the best config on the validation set of the first seed's split file,
       2. for every seed k: train on split file k (model seed k) and log `ffn` and `ffn_mcd`,
-      3. train the ensemble members on the first seed's split file and log `ffn_ens` (as the first seed).
+      3. for every seed k, train the ensemble members on split file k and log `ffn_ens` as seed k.
     Returns {split: chosen_config}.
     """
     X, y = load_dataset(dataset, data_dir)
@@ -371,7 +371,7 @@ def run_ffn(
             print(table[["config_id", "config", "roc_auc", "pr_auc", "ece"]].round(4).to_string(index=False))
             print(f"chosen: {best}")
 
-        kept = {}  # the network trained for the first seed is also ensemble member 0
+        kept = {}  # each ordinary seed-k network is also ensemble member 0 for ensemble seed k
 
         def train_predict(seed, split=split, best=best):
             sp = load_split(dataset, split, seed, data_dir, n=len(y))
@@ -383,29 +383,94 @@ def run_ffn(
                 model_name + "_mcd", dataset, split, seed, y_te, p_mc, test_idx=te,
                 results_dir=results_dir, pred_dir=pred_dir, y_std=p_std,
             )
-            if seed == seeds[0]:
-                kept["model"] = model
+            kept[seed] = model
             return {"y_true": y_te, "y_prob": p, "test_idx": te}
 
         harness.run_seeds(model_name, train_predict, dataset, split, seeds, results_dir, pred_dir, verbose)
 
-        # deep ensemble on ONE split file (members need the same test molecules)
-        members = [kept["model"]]
-        for i in range(1, n_ensemble):
-            members.append(
-                train_ffn(X[first_sp["train"]], y[first_sp["train"]], X[first_sp["valid"]], y[first_sp["valid"]],
-                          best, seeds[0] + i, device=device)
+        # Deep ensemble for EVERY split seed. Members within one ensemble use
+        # the same split file, so they evaluate the same test molecules.
+        for ensemble_seed in seeds:
+            ensemble_sp = load_split(dataset, split, ensemble_seed, data_dir, n=len(y))
+            members = [kept[ensemble_seed]]
+            for i in range(1, n_ensemble):
+                members.append(
+                    train_ffn(
+                        X[ensemble_sp["train"]], y[ensemble_sp["train"]],
+                        X[ensemble_sp["valid"]], y[ensemble_sp["valid"]],
+                        best, ensemble_seed + i, device=device
+                    )
+                )
+            X_te, y_te, te = X[ensemble_sp["test"]], y[ensemble_sp["test"]], ensemble_sp["test"]
+            P = np.stack([predict_proba(m, X_te) for m in members])
+            m_ens = harness.evaluate_and_log(
+                model_name + "_ens", dataset, split, ensemble_seed,
+                y_te, P.mean(axis=0), test_idx=te,
+                results_dir=results_dir, pred_dir=pred_dir,
+                y_std=P.std(axis=0), n_members=np.array(len(members)),
             )
-        X_te, y_te, te = X[first_sp["test"]], y[first_sp["test"]], first_sp["test"]
-        P = np.stack([predict_proba(m, X_te) for m in members])
-        m_ens = harness.evaluate_and_log(
-            model_name + "_ens", dataset, split, seeds[0], y_te, P.mean(axis=0), test_idx=te,
-            results_dir=results_dir, pred_dir=pred_dir, y_std=P.std(axis=0), n_members=np.array(len(members)),
-        )
-        if verbose:
-            print(f"[{model_name}_ens | {dataset} | {split} | {len(members)} members on split seed {seeds[0]}] "
-                  f"ROC-AUC={m_ens['roc_auc']:.4f}  PR-AUC={m_ens['pr_auc']:.4f}  ECE={m_ens['ece']:.4f}")
+            if verbose:
+                print(f"[{model_name}_ens | {dataset} | {split} | seed {ensemble_seed} | "
+                      f"{len(members)} members] ROC-AUC={m_ens['roc_auc']:.4f}  "
+                      f"PR-AUC={m_ens['pr_auc']:.4f}  ECE={m_ens['ece']:.4f}")
     return chosen
+
+
+def run_ffn_ensembles(
+    dataset: str,
+    data_dir=None,
+    splits=harness.SPLITS,
+    ensemble_seeds=(1, 2),
+    n_ensemble: int = 3,
+    results_dir=None,
+    pred_dir=None,
+    device=None,
+    verbose: bool = True,
+) -> None:
+    """Run only the missing FFN ensemble seeds using saved tuning choices.
+
+    This is useful when ordinary ``ffn`` and ``ffn_mcd`` results are already
+    complete but ``ffn_ens`` was previously logged only for seed 0. Each
+    ensemble seed uses its own shared test split; the existing ensemble rows
+    for other seeds are safely replaced if rerun.
+    """
+    results_path = Path(results_dir) if results_dir else harness.RESULTS_DIR
+    config_path = results_path / "ffn_configs.json"
+    if not config_path.exists():
+        raise FileNotFoundError(
+            f"Missing {config_path}; run run_ffn once so the selected configurations are saved."
+        )
+    configs = json.loads(config_path.read_text())
+    X, y = load_dataset(dataset, data_dir)
+
+    for split in splits:
+        key = f"{dataset}|{split}"
+        if key not in configs:
+            raise KeyError(f"No saved FFN configuration for {key} in {config_path}")
+        best = configs[key]
+        for ensemble_seed in ensemble_seeds:
+            sp = load_split(dataset, split, int(ensemble_seed), data_dir, n=len(y))
+            members = []
+            for i in range(n_ensemble):
+                members.append(
+                    train_ffn(
+                        X[sp["train"]], y[sp["train"]],
+                        X[sp["valid"]], y[sp["valid"]],
+                        best, int(ensemble_seed) + i, device=device
+                    )
+                )
+            X_te, y_te, te = X[sp["test"]], y[sp["test"]], sp["test"]
+            P = np.stack([predict_proba(m, X_te) for m in members])
+            metrics = harness.evaluate_and_log(
+                "ffn_ens", dataset, split, int(ensemble_seed),
+                y_te, P.mean(axis=0), test_idx=te,
+                results_dir=results_dir, pred_dir=pred_dir,
+                y_std=P.std(axis=0), n_members=np.array(len(members)),
+            )
+            if verbose:
+                print(f"[ffn_ens | {dataset} | {split} | seed {ensemble_seed} | "
+                      f"{len(members)} members] ROC-AUC={metrics['roc_auc']:.4f}  "
+                      f"PR-AUC={metrics['pr_auc']:.4f}  ECE={metrics['ece']:.4f}")
 
 
 # --------------------------------------------------------------------------
@@ -448,8 +513,8 @@ def run_all(
             if model not in ("rf", "ffn"):
                 raise ValueError(f"Unknown model {model!r}. Use 'rf' and/or 'ffn'.")
             done = _is_done(model, dataset, splits, seeds, rf_kwargs.get("results_dir") if model == "rf" else ffn_kwargs.get("results_dir"))
-            if model == "ffn" and done:  # the ensemble is logged separately, as the first seed
-                done = _is_done("ffn_ens", dataset, splits, seeds[:1], ffn_kwargs.get("results_dir"))
+            if model == "ffn" and done:  # the ensemble must also cover every official seed
+                done = _is_done("ffn_ens", dataset, splits, seeds, ffn_kwargs.get("results_dir"))
             if done and not force:
                 print(f"\n=== {model} | {dataset}: already complete, skipping (use force=True to redo) ===")
                 continue
