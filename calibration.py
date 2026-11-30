@@ -31,18 +31,110 @@ def plot_reliability(model: str, dataset: str, split: str, seed: int,
     path = out / f"{model}__{dataset}__{split}__seed{int(seed)}.png"
 
     used = table[table["count"] > 0]
-    fig, ax = plt.subplots(figsize=(5, 5))
+    # MolHIV has a strong class imbalance and many predictions concentrated
+    # near zero.  A larger square plot, equal axes, and bin counts make the
+    # calibration pattern readable instead of compressing it into a tiny
+    # cluster in the lower-left corner.
+    fig, ax = plt.subplots(figsize=(7, 6))
     ax.plot([0, 1], [0, 1], "k--", label="perfect calibration")
-    ax.plot(used["mean_prob"], used["frac_positive"], "o-", label=model)
+    ax.plot(used["mean_prob"], used["frac_positive"], "o-", linewidth=2,
+            markersize=6, label=model)
+    for row in used.itertuples():
+        ax.annotate(f"n={int(row.count)}", (row.mean_prob, row.frac_positive),
+                    xytext=(4, 4), textcoords="offset points", fontsize=7,
+                    alpha=0.75)
     ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="Mean predicted P(active)",
            ylabel="Observed active fraction",
            title=f"{model}: {dataset}, {split}, seed {seed}")
+    ax.set_aspect("equal", adjustable="box")
     ax.grid(alpha=0.25)
     ax.legend()
     fig.tight_layout()
     fig.savefig(path, dpi=160)
     plt.close(fig)
     return path
+
+
+def plot_model_comparison(models=None, dataset="ogbg-molhiv", split="scaffold",
+                          output_dir=None, results_dir=None, pred_dir=None) -> Path:
+    """Plot readable, seed-aggregated reliability curves for one dataset/split.
+
+    Each model's curve is formed by combining the non-empty reliability bins
+    across all available seeds.  This is useful for MolHIV, where separate
+    per-seed plots can be visually sparse and difficult to compare.  Missing
+    prediction files are skipped, so the function can be run before every
+    teammate has finished.
+    """
+    import matplotlib.pyplot as plt
+
+    results = harness.load_results(results_dir)
+    if models is None:
+        if results.empty:
+            models = []
+        else:
+            models = sorted(results["model"].dropna().unique())
+
+    out = Path(output_dir) if output_dir else harness.ROOT / "calibration"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"reliability__{dataset}__{split}__comparison.png"
+
+    fig, ax = plt.subplots(figsize=(9, 7))
+    ax.plot([0, 1], [0, 1], "k--", linewidth=1.5, label="perfect calibration")
+    plotted = 0
+    for model in models:
+        if results.empty:
+            continue
+        keys = results[(results["model"] == model) &
+                       (results["dataset"] == dataset) &
+                       (results["split"] == split)]["seed"].drop_duplicates()
+        tables = []
+        for seed in sorted(keys.astype(int).tolist()):
+            try:
+                table = reliability_table(model, dataset, split, seed, pred_dir)
+            except FileNotFoundError:
+                continue
+            table = table[table["count"] > 0].copy()
+            if not table.empty:
+                tables.append(table[["bin", "mean_prob", "frac_positive", "count"]])
+        if not tables:
+            continue
+
+        merged = pd.concat(tables, ignore_index=True)
+        curve = (merged.groupby("bin", as_index=False)
+                 .agg(mean_prob=("mean_prob", "mean"),
+                      frac_positive=("frac_positive", "mean"),
+                      count=("count", "sum")))
+        ax.plot(curve["mean_prob"], curve["frac_positive"], "o-",
+                linewidth=2, markersize=5,
+                label=f"{model} (n={int(curve['count'].sum())})")
+        plotted += 1
+
+    ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="Mean predicted P(active)",
+           ylabel="Observed active fraction",
+           title=f"Calibration comparison: {dataset}, {split}")
+    ax.set_aspect("equal", adjustable="box")
+    ax.grid(alpha=0.25)
+    if plotted:
+        ax.legend(loc="best", fontsize=8)
+    else:
+        ax.text(0.5, 0.5, "No completed prediction files", ha="center",
+                va="center", transform=ax.transAxes)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    return path
+
+
+def plot_all_comparisons(output_dir=None, results_dir=None, pred_dir=None) -> list[Path]:
+    """Create one seed-aggregated comparison plot per dataset and split."""
+    paths = []
+    for dataset in harness.DATASETS:
+        for split in harness.SPLITS:
+            paths.append(plot_model_comparison(dataset=dataset, split=split,
+                                                output_dir=output_dir,
+                                                results_dir=results_dir,
+                                                pred_dir=pred_dir))
+    return paths
 
 
 def ece_table(results_dir=None) -> pd.DataFrame:
