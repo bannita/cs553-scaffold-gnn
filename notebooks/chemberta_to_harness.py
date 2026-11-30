@@ -48,7 +48,7 @@ def main():
                     help="the shared split files (<dataset>_<split>_seed<k>.json) the runs must match")
     ap.add_argument("--ens_members", type=int, default=3, help="members needed to log the ensemble")
     ap.add_argument("--mc_samples", type=int, default=20)
-    ap.add_argument("--ens_seeds", choices=("0", "all"), default="0",
+    ap.add_argument("--ens_seeds", choices=("0", "all"), default="all",
                     help="'0' (README rule): log the ensemble once, as seed 0. 'all': log one ensemble per split "
                          "seed (0, 1, 2), each from its own 3 members. Use 'all' only if the team agrees to it.")
     args = ap.parse_args()
