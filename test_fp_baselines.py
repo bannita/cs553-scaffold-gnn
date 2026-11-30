@@ -158,17 +158,17 @@ def test_run_ffn_bookkeeping_with_fake_network():
             res, pred = d / "results", d / "predictions"
             chosen = fb.run_ffn("bace", d / "data", configs=fb.FFN_CONFIGS[:2], results_dir=res, pred_dir=pred, verbose=False)
             assert set(chosen) == {"random", "scaffold"}
-            # one row per (split, seed, metric) for ffn and ffn_mcd; the ensemble is logged once per split, as seed 0
+            # one row per (split, seed, metric) for all three model outputs
             ffn, mcd, ens = (pd.read_csv(res / f"{m}.csv") for m in ("ffn", "ffn_mcd", "ffn_ens"))
             assert len(ffn) == 2 * 3 * 3 and len(mcd) == 2 * 3 * 3
-            assert len(ens) == 2 * 1 * 3 and set(ens["seed"]) == {0}
+            assert len(ens) == 2 * 3 * 3 and set(ens["seed"]) == {0, 1, 2}
             for k in range(3):  # seed k used split file k
                 z = harness.load_predictions("ffn", "bace", "scaffold", k, pred)
                 assert np.array_equal(z["test_idx"], fb.load_split("bace", "scaffold", k, d / "data")["test"])
             # MC-dropout predictions carry their spread
             z = harness.load_predictions("ffn_mcd", "bace", "random", 1, pred)
             assert "y_std" in z and np.allclose(z["y_std"], 0.05)
-            # ensemble: tested on the FIRST seed's split file, has member spread and member count
+            # ensemble seed k is tested on split file k, with member spread and member count
             z = harness.load_predictions("ffn_ens", "bace", "scaffold", 0, pred)
             assert np.array_equal(z["test_idx"], fb.load_split("bace", "scaffold", 0, d / "data")["test"])
             assert "y_std" in z and int(z["n_members"]) == 3 and z["y_std"].max() > 0  # members differ
@@ -263,3 +263,4 @@ if __name__ == "__main__":
         else:
             print(f"PASS  {t.__name__}")
     print(f"\nFinished {len(tests)} tests, {skipped} skipped.")
+
