@@ -15,8 +15,9 @@ Model names follow the team convention:
     dmpnn_mcd   one dropout-trained model, sampled N times (MC dropout)
     dmpnn_ens   N models on the SAME split, averaged (deep ensemble)
 
-Ensembles use split seed 0 only. The members differ by model seed and are
-tested on exactly the same molecules; the ensemble is logged as seed 0.
+Ensembles run at every seed like the other variants. Within one run the
+members share a single split file and differ only by weight initialisation,
+so they are always scored on exactly the same molecules.
 
 Usage on VERNE:
     python dmpnn_sg.py --scaffoldgen_dir /home/jovyan/cs553-scaffold-gnn \
@@ -49,7 +50,7 @@ HARNESS_NAME = {"molhiv": "ogbg-molhiv", "bace": "bace", "bbbp": "bbbp"}
 # variant -> model name logged by harness
 MODEL_NAME = {"none": "dmpnn", "mcdropout": "dmpnn_mcd", "ensemble": "dmpnn_ens"}
 
-ENSEMBLE_SPLIT_SEED = 0   # every ensemble member shares this split file
+ENSEMBLE_SPLIT_SEED = 0   # kept for reference; runs now use the grid's own seeds
 
 _ENV = {}
 
@@ -212,13 +213,9 @@ def run_one(dataset, split, seed=0, variant="none", epochs=50, members=3,
     h_dataset = HARNESS_NAME[sg_dataset]
     model_name = MODEL_NAME[variant]
 
-    if variant == "ensemble":
-        # Every member must be tested on exactly the same molecules, so the
-        # ensemble always uses one split file and is logged as that seed.
-        if seed != ENSEMBLE_SPLIT_SEED:
-            print(f"  [ensemble] forcing split seed {ENSEMBLE_SPLIT_SEED} "
-                  f"(asked for {seed}); members differ by model seed only")
-        seed = ENSEMBLE_SPLIT_SEED
+    # Ensemble members already share a test set: one run_one call loads one
+    # split file and --ensemble-size trains every member inside it. So the
+    # run seed is free to vary, which lets the ensemble get error bars too.
 
     # never fall back to the MoleculeNet csv: it drops unparseable SMILES, so
     # its row order would not match the shared split files and every index
@@ -327,8 +324,7 @@ def run_grid(datasets=("bace",), splits=("random", "scaffold"), seeds=(0, 1, 2),
         h_dataset = HARNESS_NAME[sg]
         for split in splits:
             for variant in variants:
-                # ensembles only ever run at the shared split seed
-                use_seeds = (ENSEMBLE_SPLIT_SEED,) if variant == "ensemble" else seeds
+                use_seeds = seeds
                 for seed in use_seeds:
                     key = (MODEL_NAME[variant], h_dataset, split, int(seed))
                     if key in done:
