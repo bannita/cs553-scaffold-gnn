@@ -101,6 +101,36 @@ def test_run_seeds_logs_and_overwrites():
             assert z["test_idx"][0] == 1000
 
 
+def test_official_split_uses_seed_zero_only():
+    """Protect the fixed official split's one-seed evaluation rule."""
+    with tempfile.TemporaryDirectory() as d:
+        res, pred = Path(d) / "results", Path(d) / "predictions"
+        y = np.array([0, 1, 0, 1])
+        p = np.array([0.1, 0.9, 0.2, 0.8])
+
+        out = harness.run_seeds(
+            "rf",
+            lambda seed: {"y_true": y, "y_prob": p, "test_idx": np.arange(4)},
+            "bace",
+            "scaffold_official",
+            results_dir=res,
+            pred_dir=pred,
+            verbose=False,
+        )
+        assert list(out["seed"]) == [0]
+        assert harness.seeds_for_split("scaffold_official") == (0,)
+
+        try:
+            harness.log_results(
+                "rf", "bace", "scaffold_official", 1,
+                {"roc_auc": 0.5}, res,
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("official split must reject seeds 1 and 2")
+
+
 def test_summary_and_gap():
     with tempfile.TemporaryDirectory() as d:
         res, pred = Path(d) / "results", Path(d) / "predictions"
