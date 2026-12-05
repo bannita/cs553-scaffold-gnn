@@ -1,4 +1,8 @@
-"""Calibration tables and reliability plots for the shared results.
+"""
+
+Author: Ani Bidzinashvili
+
+Calibration tables and reliability plots for the shared results.
 
 This module reads canonical harness prediction files and never writes to a
 model's result CSV. Plots and optional tables go to a separate output folder.
@@ -184,11 +188,9 @@ def coverage_report(expected_models=None, results_dir=None) -> pd.DataFrame:
     for model in models:
         for dataset in harness.DATASETS:
             for split in harness.SPLITS:
-                # Ensembles are evaluated for every official split seed.
-                # Within each ensemble run, all members use that seed's
-                # shared test split, so there is no reason to exclude seeds 1
-                # and 2 from coverage checking.
-                seeds = harness.SEEDS
+                # The published official split has seed 0 only; the other
+                # split types have three evaluation seeds.
+                seeds = harness.seeds_for_split(split)
                 for seed in seeds:
                     key = (model, dataset, split, seed)
                     if key not in have:
