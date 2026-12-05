@@ -57,6 +57,16 @@ def _short(dataset: str) -> str:
     return SHORT[dataset]
 
 
+def _seeds_for_split(split: str, seeds=None) -> tuple[int, ...]:
+    """Return the seeds to use for one split.
+
+    Random and project-generated scaffold splits use seeds 0, 1, and 2.
+    The fixed OGB official split has seed 0 only. An explicit ``seeds``
+    argument is respected so callers can run a selected subset.
+    """
+    return tuple(seeds) if seeds is not None else tuple(harness.seeds_for_split(split))
+
+
 def load_dataset(dataset: str, data_dir=None):
     """Return (X, y): fingerprints (n, 2048) uint8 and 0/1 labels (n,), in the shared row order."""
     d, short = _data_dir(data_dir), _short(dataset)
@@ -188,7 +198,7 @@ def run_rf(
     dataset: str,
     data_dir=None,
     splits=("random", "scaffold"),
-    seeds=harness.SEEDS,
+    seeds=None,
     configs=RF_CONFIGS,
     model_name: str = "rf",
     results_dir=None,
@@ -205,12 +215,13 @@ def run_rf(
     X, y = load_dataset(dataset, data_dir)
     chosen = {}
     for split in splits:
-        tune_sp = load_split(dataset, split, seeds[0], data_dir, n=len(y))
-        best, table = select_config(X, y, tune_sp, configs, seed=seeds[0])
+        split_seeds = _seeds_for_split(split, seeds)
+        tune_sp = load_split(dataset, split, split_seeds[0], data_dir, n=len(y))
+        best, table = select_config(X, y, tune_sp, configs, seed=split_seeds[0])
         chosen[split] = best
         log_config(model_name, dataset, split, best, results_dir)
         if verbose:
-            print(f"\n[{model_name} | {dataset} | {split}] validation results (split seed {seeds[0]}):")
+            print(f"\n[{model_name} | {dataset} | {split}] validation results (split seed {split_seeds[0]}):")
             print(table[["config_id", "config", "roc_auc", "pr_auc", "ece"]].round(4).to_string(index=False))
             print(f"chosen: {best}")
 
@@ -219,7 +230,7 @@ def run_rf(
             y_true, p, part = fit_predict_rf(X, y, sp, best, seed)
             return {"y_true": y_true, "y_prob": p, "test_idx": part}
 
-        harness.run_seeds(model_name, train_predict, dataset, split, seeds, results_dir, pred_dir, verbose)
+        harness.run_seeds(model_name, train_predict, dataset, split, split_seeds, results_dir, pred_dir, verbose)
     return chosen
 
 
@@ -362,7 +373,7 @@ def run_ffn(
     dataset: str,
     data_dir=None,
     splits=("random", "scaffold"),
-    seeds=harness.SEEDS,
+    seeds=None,
     configs=FFN_CONFIGS,
     mc_samples: int = 20,
     n_ensemble: int = 3,
@@ -382,12 +393,13 @@ def run_ffn(
     X, y = load_dataset(dataset, data_dir)
     chosen = {}
     for split in splits:
-        first_sp = load_split(dataset, split, seeds[0], data_dir, n=len(y))
-        best, table = select_config_ffn(X, y, first_sp, configs, seed=seeds[0], device=device)
+        split_seeds = _seeds_for_split(split, seeds)
+        first_sp = load_split(dataset, split, split_seeds[0], data_dir, n=len(y))
+        best, table = select_config_ffn(X, y, first_sp, configs, seed=split_seeds[0], device=device)
         chosen[split] = best
         log_config(model_name, dataset, split, best, results_dir)
         if verbose:
-            print(f"\n[{model_name} | {dataset} | {split}] validation results (split seed {seeds[0]}):")
+            print(f"\n[{model_name} | {dataset} | {split}] validation results (split seed {split_seeds[0]}):")
             print(table[["config_id", "config", "roc_auc", "pr_auc", "ece"]].round(4).to_string(index=False))
             print(f"chosen: {best}")
 
@@ -406,11 +418,11 @@ def run_ffn(
             kept[seed] = model
             return {"y_true": y_te, "y_prob": p, "test_idx": te}
 
-        harness.run_seeds(model_name, train_predict, dataset, split, seeds, results_dir, pred_dir, verbose)
+        harness.run_seeds(model_name, train_predict, dataset, split, split_seeds, results_dir, pred_dir, verbose)
 
         # Deep ensemble for EVERY split seed. Members within one ensemble use
         # the same split file, so they evaluate the same test molecules.
-        for ensemble_seed in seeds:
+        for ensemble_seed in split_seeds:
             ensemble_sp = load_split(dataset, split, ensemble_seed, data_dir, n=len(y))
             members = [kept[ensemble_seed]]
             for i in range(1, n_ensemble):
@@ -440,7 +452,7 @@ def run_ffn_ensembles(
     dataset: str,
     data_dir=None,
     splits=("random", "scaffold"),
-    ensemble_seeds=(1, 2),
+    ensemble_seeds=None,
     n_ensemble: int = 3,
     results_dir=None,
     pred_dir=None,
@@ -468,7 +480,8 @@ def run_ffn_ensembles(
         if key not in configs:
             raise KeyError(f"No saved FFN configuration for {key} in {config_path}")
         best = configs[key]
-        for ensemble_seed in ensemble_seeds:
+        split_seeds = _seeds_for_split(split, ensemble_seeds)
+        for ensemble_seed in split_seeds:
             sp = load_split(dataset, split, int(ensemble_seed), data_dir, n=len(y))
             members = []
             for i in range(n_ensemble):
@@ -496,7 +509,7 @@ def run_ffn_ensembles(
 # --------------------------------------------------------------------------
 # One command that does everything
 # --------------------------------------------------------------------------
-def _is_done(model_name: str, dataset: str, splits, seeds, results_dir=None) -> bool:
+def _is_done(model_name: str, dataset: str, splits, seeds=None, results_dir=None) -> bool:
     """True if results/<model_name>.csv already holds all 3 metrics for every split and seed of this dataset."""
     results_dir = Path(results_dir) if results_dir else harness.RESULTS_DIR
     path = results_dir / f"{model_name}.csv"
@@ -505,7 +518,7 @@ def _is_done(model_name: str, dataset: str, splits, seeds, results_dir=None) -> 
     df = pd.read_csv(path)
     df = df[df["dataset"] == dataset]
     for split in splits:
-        for seed in seeds:
+        for seed in _seeds_for_split(split, seeds):
             n = ((df["split"] == split) & (df["seed"] == seed)).sum()
             if n < len(harness.METRICS):
                 return False
@@ -516,8 +529,10 @@ def run_all(
     models=("rf", "ffn"),
     datasets=("bace", "bbbp", "ogbg-molhiv"),  # smallest first, so any problem shows up in minutes, not hours
     data_dir=None,
+    # Keep the existing default workload unchanged. Pass
+    # splits=("scaffold_official",) to run the fixed OGB reference split.
     splits=("random", "scaffold"),
-    seeds=harness.SEEDS,
+    seeds=None,
     force: bool = False,
     rf_kwargs: dict | None = None,
     ffn_kwargs: dict | None = None,
