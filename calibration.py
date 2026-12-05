@@ -184,9 +184,11 @@ def coverage_report(expected_models=None, results_dir=None) -> pd.DataFrame:
     for model in models:
         for dataset in harness.DATASETS:
             for split in harness.SPLITS:
-                # Ensembles are intentionally logged only as seed 0 because
-                # all members must use the same test split.
-                seeds = (0,) if model.endswith("_ens") else harness.SEEDS
+                # Ensembles are evaluated for every official split seed.
+                # Within each ensemble run, all members use that seed's
+                # shared test split, so there is no reason to exclude seeds 1
+                # and 2 from coverage checking.
+                seeds = harness.SEEDS
                 for seed in seeds:
                     key = (model, dataset, split, seed)
                     if key not in have:
