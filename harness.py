@@ -43,8 +43,15 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 # Team-wide constants. Do NOT change these without telling everyone.
 # --------------------------------------------------------------------------
 DATASETS = ("ogbg-molhiv", "bace", "bbbp")
-SPLITS = ("random", "scaffold")
+SPLITS = ("random", "scaffold", "scaffold_official")
 SEEDS = (0, 1, 2)
+# The OGB-published scaffold split is fixed and only exists as seed 0.
+# Random and project-generated scaffold splits have three independent seeds.
+SPLIT_SEEDS = {
+    "random": SEEDS,
+    "scaffold": SEEDS,
+    "scaffold_official": (0,),
+}
 METRICS = ("roc_auc", "pr_auc", "ece")
 COLUMNS = ["model", "dataset", "split", "seed", "metric", "value"]
 N_BINS = 10  # number of equal-width confidence bins used for ECE
@@ -56,6 +63,13 @@ RESULTS_DIR = ROOT / "results"
 PRED_DIR = ROOT / "predictions"
 
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def seeds_for_split(split: str):
+    """Return the valid evaluation seeds for a split type."""
+    if split not in SPLIT_SEEDS:
+        raise ValueError(f"Unknown split {split!r}. Use one of {SPLITS}")
+    return SPLIT_SEEDS[split]
 
 
 # --------------------------------------------------------------------------
@@ -108,6 +122,8 @@ def _check_names(model: str, dataset: str, split: str, seed: int) -> None:
         raise ValueError(f"Unknown split {split!r}. Use one of {SPLITS}")
     if not isinstance(seed, (int, np.integer)):
         raise ValueError(f"seed must be an integer, got {seed!r}")
+    if split == "scaffold_official" and int(seed) != 0:
+        raise ValueError("scaffold_official is a fixed published split and only supports seed 0")
 
 
 # --------------------------------------------------------------------------
@@ -342,7 +358,7 @@ def evaluate_and_log(
     return metrics
 
 
-def run_seeds(model, train_predict_fn, dataset, split, seeds=SEEDS, results_dir=None, pred_dir=None, verbose=True):
+def run_seeds(model, train_predict_fn, dataset, split, seeds=None, results_dir=None, pred_dir=None, verbose=True):
     """
     Run `train_predict_fn(seed)` for every seed and log everything.
 
@@ -351,6 +367,8 @@ def run_seeds(model, train_predict_fn, dataset, split, seeds=SEEDS, results_dir=
     y_prob is the predicted probability of the positive (active) class on the TEST set.
     Returns a DataFrame with one row per seed.
     """
+    if seeds is None:
+        seeds = seeds_for_split(split)
     rows = []
     for seed in seeds:
         set_seed(seed)
