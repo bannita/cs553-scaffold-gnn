@@ -31,7 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
-DIR_RE = re.compile(r"^(bace|bbbp|hiv)_(random|scaffold)_seed(\d+)_m(\d+)$")
+DIR_RE = re.compile(r"^(bace|bbbp|hiv)_(random|scaffold|scaffold_official)_seed(\d+)_m(\d+)$")
 H_NAME = {"bace": "bace", "bbbp": "bbbp", "hiv": "ogbg-molhiv"}   # harness dataset names
 F_NAME = {"bace": "bace", "bbbp": "bbbp", "hiv": "molhiv"}        # Ana B.'s split-file prefixes
 

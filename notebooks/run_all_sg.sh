@@ -18,8 +18,8 @@ if [ "${1:-}" = "scratch" ]; then EXTRA="--from_scratch"; fi
 
 for M in $(seq 0 $((MEMBERS - 1))); do
   for DATASET in bace bbbp hiv; do          # smallest first, so problems show up in minutes
-    for SPLIT in scaffold random; do
-      for SEED in 0 1 2; do
+    for SPLIT in ${SPLITS:-scaffold random}; do
+      for SEED in ${SEEDS:-0 1 2}; do
         echo "=== ${DATASET} ${SPLIT} seed ${SEED} member ${M} ${EXTRA} ==="
         python chemberta_finetune.py --scaffoldgen_dir "$REPO" --project_dir "${PROJECT:-/home/jovyan/CS553_Project}" --dataset "$DATASET" --split "$SPLIT" \
           --seed "$SEED" --member "$M" $EXTRA \

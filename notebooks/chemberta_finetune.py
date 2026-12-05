@@ -181,7 +181,7 @@ def atomic_save(obj, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", choices=DATASETS, required=True)
-    ap.add_argument("--split", choices=["random", "scaffold"], required=True)
+    ap.add_argument("--split", choices=["random", "scaffold", "scaffold_official"], required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--model_name", default="seyonec/ChemBERTa-zinc-base-v1")
     ap.add_argument("--from_scratch", action="store_true",
