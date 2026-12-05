@@ -149,19 +149,27 @@ def check_all(data_dir=None, datasets=tuple(SHORT), splits=("random", "scaffold"
 # No class weighting on purpose: class_weight="balanced" inflates the predicted probability of the rare
 # active class, which would make ECE (calibration) look bad for a reason unrelated to the research question.
 # ROC-AUC and PR-AUC only rank molecules, so they do not need the reweighting.
+
 RF_CONFIGS = [
+    # All leaf-size and max-feature combinations
     dict(
-        n_estimators=n_estimators,
+        n_estimators=200,
         min_samples_leaf=min_samples_leaf,
         max_features=max_features,
-        max_depth=max_depth,
+        max_depth=None,
     )
-    for n_estimators in (200, 400)
     for min_samples_leaf in (1, 2, 5)
     for max_features in ("sqrt", "log2", 1.0)
-    for max_depth in (None, 20)
+] + [
+    # Depth-20 versions using the standard leaf size
+    dict(
+        n_estimators=200,
+        min_samples_leaf=1,
+        max_features=max_features,
+        max_depth=20,
+    )
+    for max_features in ("sqrt", "log2", 1.0)
 ]
-
 
 def fit_predict_rf(X, y, sp: dict, config: dict, seed: int, eval_part: str = "test"):
     """Train on sp['train']; return (labels, P(active), row numbers) for the `eval_part` molecules."""
