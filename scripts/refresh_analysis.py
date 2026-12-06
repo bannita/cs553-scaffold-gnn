@@ -203,7 +203,14 @@ def degradation_table() -> pd.DataFrame:
 
 def tables() -> None:
     """The summary tables the write-up pulls from."""
-    _write(calibration.ece_table(), "ece_table.csv")
+    # calibration.ece_table() returns every split harness knows about, including
+    # scaffold_official. Every other output here is filtered to OFFICIAL_SPLITS,
+    # so an unfiltered table put exploratory rows in the one place the write-up
+    # reads ECE from, where they look like official results.
+    ece = calibration.ece_table()
+    if not ece.empty:
+        ece = ece[ece["split"].isin(OFFICIAL_SPLITS)].reset_index(drop=True)
+    _write(ece, "ece_table.csv")
     print(f"[tables] {ANALYSIS_DIR / 'ece_table.csv'}")
     for metric in ("roc_auc", "pr_auc"):
         gaps = harness.scaffold_gap(metric)
