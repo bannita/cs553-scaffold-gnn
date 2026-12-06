@@ -10,3 +10,6 @@ checkpoints/
 *.pt
 *.pth
 *.npz
+
+# local analysis virtualenv
+.venv/

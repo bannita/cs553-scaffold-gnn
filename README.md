@@ -83,6 +83,39 @@ calibration.plot_all_comparisons()
 each dataset and split. These comparison plots are easier to read than
 looking at many individual MolHIV seed plots.
 
+## Refreshing analysis/ (do this instead of the calls above)
+
+Calling those functions by hand is how `analysis/` drifted out of date:
+`missing_runs.csv` reported nothing missing while `dmpnn_ens` was short four
+MolHIV runs, because `coverage_report` had been given the four-model example
+list above instead of the full roster; `familiarity.csv` covered 11 of 15
+models; and `plot_all_comparisons()` had never been run at all.
+
+One command regenerates every report-only output from the saved runs. It
+retrains nothing and needs no GPU:
+
+```bash
+export CS553_PROJECT=/path/to/CS553_Project
+python scripts/refresh_analysis.py              # all four steps
+python scripts/refresh_analysis.py --only coverage
+```
+
+It writes, under `analysis/`:
+
+| file | what it is |
+|---|---|
+| `missing_runs.csv` | gaps over the full 15-model roster, `random` and `scaffold` only |
+| `familiarity.csv` | per-familiarity-bin metrics, quantile bins, every model and seed |
+| `familiarity_degradation.csv` | least- vs most-familiar ROC-AUC per model — the headline table |
+| `ece_table.csv`, `scaffold_gaps.csv`, `scaffold_gaps_pr_auc.csv` | summary tables |
+| `comparison_plots/`, `comparison_plots/headline/` | seed-aggregated reliability, full roster and a readable 7-model subset |
+
+The roster lives in `OFFICIAL_MODELS` in that script. Add a model there when
+one is added to the project, so a model that produces no rows at all is still
+reported as missing rather than silently skipped.
+
+Run it after every batch of model runs.
+
 ## How every model must use the harness
 
 ```python
