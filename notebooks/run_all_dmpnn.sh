@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Author: Nino Ghonghadze
 # D-MPNN on the team pipeline: scaffoldgen.data for the shared splits,
 # root harness.py for metrics, logging and prediction files.
 #
