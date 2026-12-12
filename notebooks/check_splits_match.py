@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# Ana Mkervalishvili
 """
 Check that the split files I trained on are IDENTICAL to the official ones on the shared Drive.
 
