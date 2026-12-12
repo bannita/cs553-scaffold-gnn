@@ -1,4 +1,5 @@
-"""GIN graph pretraining + downstream fine-tuning for the CS553 project.
+#Nata Bobokhidze
+"""GIN graph pretraining + downstream fine-tuning.
 
 The pretraining objective is graph-level contrastive learning (GraphCL-style):
 two stochastic graph views are encoded by the same GIN and trained to agree.
