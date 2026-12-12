@@ -39,6 +39,7 @@ analysis/familiarity.csv.
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -328,24 +329,42 @@ def analyze_all(dataset: str = "ogbg-molhiv", split: str = "scaffold",
     return pd.DataFrame(rows)
 
 
-def similarity_summary(dataset: str, seed: int = 0) -> dict:
+def similarity_summary(dataset: str, seed: int = 0,
+                       splits: Sequence[str] = ("random", "scaffold")) -> dict:
     """Sanity check that the scaffold split really is harder: mean
-    nearest-neighbour similarity should be clearly lower than on random."""
+    nearest-neighbour similarity should be clearly lower than on random.
+
+    `splits` defaults to the two splits the project reports, which keeps the
+    original call signature working. Pass a longer list -- including
+    "scaffold_official" -- to compare a published partition against ours; that
+    is what scripts/refresh_analysis.py's `official` step does. Note that
+    scaffold_official exists for seed 0 only, so a comparison including it must
+    use seed 0 on every split or it is not like for like.
+
+    The "drop" key is only present when both "random" and "scaffold" were
+    measured, since it is defined as the difference between those two.
+    """
     out = {}
-    for split in ("random", "scaffold"):
+    for split in splits:
         sim, _sp, keep = test_similarity(dataset, split, seed)
         sim = sim[keep]   # unparseable SMILES score 0.0 for lack of chemistry
         bins = D.familiarity_bins(sim)
         out[split] = {
             "mean_nn_sim": float(sim.mean()),
             "median_nn_sim": float(np.median(sim)),
+            # The 10th percentile and the share below 0.4 describe the tail,
+            # which is the part the familiarity analysis is actually about; a
+            # mean can stay respectable while half the test set is unfamiliar.
+            "p10_nn_sim": float(np.percentile(sim, 10)),
+            "frac_below_0.4": float((sim < 0.4).mean()),
             "n_scored": int(keep.sum()),
             "n_excluded": int((~keep).sum()),
             **{f"frac_{lab}": float((bins == i).mean())
                for i, lab in enumerate(D.FAMILIARITY_LABELS)},
         }
-    r, s = out["random"]["mean_nn_sim"], out["scaffold"]["mean_nn_sim"]
-    out["drop"] = round(r - s, 4)
+    if "random" in out and "scaffold" in out:
+        r, s = out["random"]["mean_nn_sim"], out["scaffold"]["mean_nn_sim"]
+        out["drop"] = round(r - s, 4)
     return out
 
 
