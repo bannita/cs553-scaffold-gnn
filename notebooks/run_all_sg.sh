@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Ana Mkervalishvili
 # ChemBERTa on the TEAM pipeline (Ana B.'s shared per-seed split files, OGB data order).
 # For every (dataset, split, seed) it trains MEMBERS ensemble members on the SAME split.
 #
