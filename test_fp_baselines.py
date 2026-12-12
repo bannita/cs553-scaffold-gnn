@@ -1,4 +1,5 @@
 """
+Author: Ani Bidzinashvili
 Self-test for fp_baselines.py. Run with:   python test_fp_baselines.py
 
 Builds a tiny fake copy of the shared Drive data layout in a temporary folder (mapping/, fingerprints/,
