@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+#Author: NIno Ghonghadze
 """
 D-MPNN (Chemprop) for the CS 553 project.
 
