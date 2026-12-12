@@ -1,19 +1,4 @@
-"""Regression tests for the GIN leakage and loss fixes.
-
-These guard two bugs that were found in the saved runs:
-
-  1. gin_transfer.pretrain() was called on the FULL dataset, so the
-     contrastive encoder saw the valid and test molecules of every split.
-     No labels leaked, but the structures did, which is exactly what the
-     scaffold split exists to prevent.
-  2. finetune() applied per-batch class balancing that no other model in the
-     project uses, so GIN's probabilities were calibrated to a 50/50 prior
-     and its ECE could not be compared with anyone else's.
-
-torch_geometric and ogb are stubbed: nothing here needs a real graph, and
-these tests should run on any machine, including one with no GPU and no
-chemistry stack.
-"""
+#Nata Bobokhidze
 
 from __future__ import annotations
 
