@@ -1,6 +1,6 @@
 """
-harness.py - shared evaluation harness for the CS 553 final project
-(GNNs and scaffold generalization in molecular bioactivity prediction).
+Author: Ani Bidzinashvili
+harness.py - shared evaluation harness 
 
 Every model (RF, FFN, D-MPNN, GIN, ChemBERTa, ensembles, MC dropout) is
 evaluated through this file, so all numbers are computed the same way.
