@@ -1,3 +1,4 @@
+# Ana Baramashvili
 """Validate the data pipeline on 5,000 real NCI compounds (ships with RDKit).
 No network, no GPU. Checks the properties Ana B. must guarantee to the team.
 """
