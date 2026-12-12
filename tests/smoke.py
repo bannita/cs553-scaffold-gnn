@@ -1,3 +1,4 @@
+# Ana Baramashvili
 """Offline smoke test for the data layer: synthetic SMILES, no OGB, no
 network, no GPU. Needs RDKit (scaffolds and fingerprints are the point).
 
