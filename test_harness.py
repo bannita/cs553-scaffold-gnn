@@ -1,4 +1,5 @@
 """
+Author: Ani Bidzinashvili
 Self-test for harness.py. Run it in Colab or locally with: python test_harness.py
 Uses a temporary folder, so it never touches real results/ or predictions/.
 """
