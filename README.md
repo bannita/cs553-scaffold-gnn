@@ -274,7 +274,6 @@ split files.
 
 ## License and attribution
 
-This repository was developed as a CS 553 final project. Dataset licenses and
-the licenses of third-party libraries remain applicable. When using this code
+This repository was developed as a CS 553 final project. When using this code
 or its results, cite the original dataset and model papers in addition to this
 project.
