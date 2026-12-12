@@ -1,3 +1,4 @@
+# Ana Baramashvili
 #!/usr/bin/env bash
 # Day-one environment check. Run this before anything else.
 #
